@@ -27,7 +27,7 @@ export type ActiveTab =
   | 'privacy'
   | 'admin';
 
-const LOGO_SRC = '/assets/aistudio/Formattix__Clean__Consistent__Compliant__1__fa41b4c4.png';
+const LOGO_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Formattix__Clean__Consistent__Compliant__1__fa41b4c4.png`;
 
 interface TopBarProps {
   activeTab: ActiveTab;

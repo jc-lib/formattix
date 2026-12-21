@@ -1,7 +1,7 @@
 import { ArrowRight, Download, FileCheck2, FileText, LayoutTemplate } from 'lucide-react';
 
-const HERO_IMAGE_SRC = '/assets/aistudio/From_Messy_to_Formatted_46856646.png';
-const OFFICIAL_LOGO_SRC = '/assets/aistudio/Formattix__Clean__Consistent__Compliant__1__fa41b4c4.png';
+const HERO_IMAGE_SRC = `${import.meta.env.BASE_URL}assets/aistudio/From_Messy_to_Formatted_46856646.png`;
+const OFFICIAL_LOGO_SRC = `${import.meta.env.BASE_URL}assets/aistudio/Formattix__Clean__Consistent__Compliant__1__fa41b4c4.png`;
 
 interface HeroSectionProps {
   onOpenTemplates: () => void;

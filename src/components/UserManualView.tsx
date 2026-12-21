@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronsDownUp,
   ChevronsUpDown,
+  Download,
   ExternalLink,
   FileCheck2,
   FileJson,
@@ -23,6 +24,11 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import type { ActiveTab } from './TopBar';
 import { OFFICIAL_STYLE_LINKS } from '../lib/styleProfiles';
+import {
+  generateUserManualPdf,
+  triggerPdfDownload,
+  type RgbTuple,
+} from '../lib/userManualPdf';
 
 interface UserManualViewProps {
   onNavigate: (tab: ActiveTab) => void;
@@ -652,6 +658,8 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [openIds, setOpenIds] = useState<string[]>(['getting-started', 'templates']);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -689,6 +697,80 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
     );
   };
 
+  const SECTION_PDF_COLORS: Record<string, { accent: RgbTuple; soft: RgbTuple; border: RgbTuple }> = {
+    'getting-started': { accent: [2, 132, 199], soft: [240, 249, 255], border: [186, 230, 253] },
+    templates: { accent: [13, 148, 136], soft: [240, 253, 250], border: [153, 246, 228] },
+    compose: { accent: [0, 82, 165], soft: [239, 246, 255], border: [191, 219, 254] },
+    drafts: { accent: [5, 150, 105], soft: [236, 253, 245], border: [167, 243, 208] },
+    formatter: { accent: [79, 70, 229], soft: [238, 242, 255], border: [199, 210, 254] },
+    citations: { accent: [217, 119, 6], soft: [255, 251, 235], border: [253, 230, 138] },
+    'cheat-sheet': { accent: [225, 29, 72], soft: [255, 241, 242], border: [254, 205, 211] },
+    'privacy-faq': { accent: [6, 30, 69], soft: [241, 245, 249], border: [203, 213, 225] },
+  };
+
+  const QUICK_START_RGB: RgbTuple[] = [
+    [2, 132, 199],
+    [13, 148, 136],
+    [79, 70, 229],
+    [5, 150, 105],
+  ];
+
+  const handleDownloadPdf = () => {
+    setPdfNotice(null);
+    setDownloadingPdf(true);
+    try {
+      const blob = generateUserManualPdf({
+        quickStart: QUICK_START_STEPS.map((item, idx) => ({
+          step: item.step,
+          title: item.title,
+          description: item.description,
+          rgb: QUICK_START_RGB[idx] ?? [0, 122, 130],
+        })),
+        sections: MANUAL_SECTIONS.map((sec) => {
+          const palette = SECTION_PDF_COLORS[sec.id] ?? {
+            accent: [0, 82, 165],
+            soft: [239, 246, 255],
+            border: [191, 219, 254],
+          };
+          return {
+            id: sec.id,
+            number: sec.number,
+            title: sec.title,
+            shortTitle: sec.shortTitle,
+            subtitle: sec.subtitle,
+            accentRgb: palette.accent,
+            softRgb: palette.soft,
+            borderRgb: palette.border,
+            overview: sec.overview,
+            steps: sec.steps,
+            tips: sec.tips,
+            warning: sec.warning,
+            customTable: sec.customTable,
+          };
+        }),
+        shortcuts: QUICK_PASTE_SHORTCUTS,
+        fileFormats: FILE_FORMAT_ROWS.map((r) => ({
+          format: r.format,
+          purpose: r.purpose,
+          support: r.support,
+        })),
+        styleCompare: STYLE_CHEAT_ROWS,
+        faqs: FAQ_ITEMS,
+        officialLinks: OFFICIAL_STYLE_LINKS,
+      });
+
+      triggerPdfDownload(blob, 'Formattix_User_Manual.pdf');
+      setPdfNotice('Downloaded Formattix_User_Manual.pdf');
+      window.setTimeout(() => setPdfNotice(null), 4000);
+    } catch (err) {
+      setPdfNotice(
+        err instanceof Error ? `PDF export failed: ${err.message}` : 'Could not generate PDF.'
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   const jumpToSection = (id: string) => {
     if (!openIds.includes(id)) {
       setOpenIds((prev) => [...prev, id]);
@@ -713,9 +795,9 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
   };
 
   return (
-    <div className="mx-auto max-w-[1320px] px-4 py-8 sm:px-6 sm:py-10">
+    <div className="manual-print-root mx-auto max-w-[1320px] px-4 py-8 sm:px-6 sm:py-10">
       {/* Vibrant Hero Banner */}
-      <section className="relative overflow-hidden rounded-2xl border border-[#0E346C] bg-gradient-to-br from-[#041633] via-[#072B66] to-[#007A82] p-6 text-white shadow-[0_12px_32px_rgba(4,22,51,0.2)] sm:p-9">
+      <section className="manual-print-card relative overflow-hidden rounded-2xl border border-[#0E346C] bg-gradient-to-br from-[#041633] via-[#072B66] to-[#007A82] p-6 text-white shadow-[0_12px_32px_rgba(4,22,51,0.2)] sm:p-9">
         <div
           className="pointer-events-none absolute -top-20 -right-16 h-64 w-64 rounded-full bg-[#2DD4CF]/20 blur-3xl"
           aria-hidden="true"
@@ -739,8 +821,8 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
           </div>
 
           {/* Search & Expand Controls */}
-          <div className="flex w-full flex-col gap-3 sm:flex-row lg:w-auto lg:min-w-[360px]">
-            <div className="relative flex-1">
+          <div className="no-print flex w-full flex-col gap-2.5 sm:flex-row sm:flex-wrap lg:w-auto lg:min-w-[380px] lg:justify-end">
+            <div className="relative flex-1 min-w-[210px]">
               <Search
                 className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#072B66]"
                 aria-hidden="true"
@@ -765,23 +847,40 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={handleToggleAll}
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-white/25 bg-white/10 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {allOpen ? (
-                <>
-                  <ChevronsDownUp className="h-4 w-4 text-[#7DECE8]" aria-hidden="true" />
-                  <span>Collapse All</span>
-                </>
-              ) : (
-                <>
-                  <ChevronsUpDown className="h-4 w-4 text-[#7DECE8]" aria-hidden="true" />
-                  <span>Expand All</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleAll}
+                className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg border border-white/25 bg-white/10 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {allOpen ? (
+                  <>
+                    <ChevronsDownUp className="h-4 w-4 text-[#7DECE8]" aria-hidden="true" />
+                    <span>Collapse All</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsUpDown className="h-4 w-4 text-[#7DECE8]" aria-hidden="true" />
+                    <span>Expand All</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                disabled={downloadingPdf}
+                className="inline-flex flex-1 sm:flex-none items-center justify-center gap-2 rounded-lg bg-[#2DD4CF] px-4 py-2.5 text-xs font-bold text-[#041633] shadow-sm transition-colors hover:bg-[#5EEAD4] disabled:opacity-70 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="h-4 w-4" aria-hidden="true" />
+                <span>{downloadingPdf ? 'Generating…' : 'Download PDF'}</span>
+              </button>
+            </div>
+            {pdfNotice && (
+              <p className="w-full text-right text-xs font-medium text-[#7DECE8]">
+                {pdfNotice}
+              </p>
+            )}
           </div>
         </div>
       </section>
@@ -835,9 +934,9 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
       </section>
 
       {/* Main Content: Sticky Table of Contents + Color-Coded Sections */}
-      <div className="mt-10 grid grid-cols-1 gap-8 lg:grid-cols-[260px_minmax(0,1fr)]">
+      <div className="manual-print-grid mt-10 grid grid-cols-1 gap-8 lg:grid-cols-[260px_minmax(0,1fr)]">
         {/* Sidebar Table of Contents */}
-        <aside className="lg:sticky lg:top-[104px] lg:self-start">
+        <aside className="no-print lg:sticky lg:top-[104px] lg:self-start">
           <div className="rounded-xl border border-[var(--color-line)] bg-white p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="text-xs font-semibold text-[var(--color-brand-navy)]">
@@ -901,7 +1000,7 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
                 <article
                   key={sec.id}
                   id={`manual-section-${sec.id}`}
-                  className={`overflow-hidden rounded-2xl border bg-white shadow-[0_2px_10px_rgba(6,30,69,0.03)] ${t.border}`}
+                  className={`manual-print-card overflow-hidden rounded-2xl border bg-white shadow-[0_2px_10px_rgba(6,30,69,0.03)] ${t.border}`}
                 >
                   {/* Color-Coded Section Header */}
                   <button
@@ -1084,7 +1183,7 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
 
                       {/* Section Action Button */}
                       {sec.cta && (
-                        <div className="flex justify-end pt-1">
+                        <div className="no-print flex justify-end pt-1">
                           <button
                             type="button"
                             onClick={() => onNavigate(sec.cta!.tab)}
