@@ -1,0 +1,103 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 3
+        && request.auth.token.email.size() <= 200
+        && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'cjoy.socialm@gmail.com';
+    }
+
+    function isValidActivityLog(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userEmail',
+          'jobType',
+          'targetStyle',
+          'paperMode',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'userEmail',
+          'userDisplayName',
+          'jobType',
+          'targetStyle',
+          'paperMode',
+          'detail',
+          'createdAt'
+        ])
+        && data.userId is string
+        && data.userId.size() >= 1
+        && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.userId == request.auth.uid
+        && data.userEmail is string
+        && data.userEmail.size() >= 3
+        && data.userEmail.size() <= 200
+        && data.userEmail == request.auth.token.email
+        && (!('userDisplayName' in data) || (data.userDisplayName is string && data.userDisplayName.size() <= 120))
+        && data.jobType is string
+        && data.jobType in [
+          'user_sign_in',
+          'upload_docx',
+          'load_sample_draft',
+          'download_template_docx',
+          'download_formatted_docx',
+          'download_change_report',
+          'import_citations'
+        ]
+        && data.targetStyle is string
+        && data.targetStyle in ['apa7', 'mla9', 'none']
+        && data.paperMode is string
+        && data.paperMode in ['student', 'professional', 'none']
+        && (!('detail' in data) || (data.detail is string && data.detail.size() <= 160))
+        && data.createdAt == request.time;
+    }
+
+    // Activity Log: append-only lightweight metadata (NO documents stored)
+    match /activity_logs/{logId} {
+      // Only verified admin can read individual logs or query the list
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      // Any verified Google-authenticated user can log their own operation
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidActivityLog(incoming());
+
+      // Logs are strictly immutable
+      allow update: if false;
+
+      // Only verified admin can prune old logs
+      allow delete: if isAdmin() && isValidId(logId);
+    }
+  }
+}
