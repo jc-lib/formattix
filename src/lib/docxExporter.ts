@@ -82,6 +82,21 @@ function buildDocxRuns(
   });
 }
 
+function fitImageWithinBox(
+  widthPx: number,
+  heightPx: number,
+  maxWidth = 480,
+  maxHeight = 360
+): { width: number; height: number } {
+  const w = Math.max(1, widthPx);
+  const h = Math.max(1, heightPx);
+  const scale = Math.min(1, maxWidth / w, maxHeight / h);
+  return {
+    width: Math.max(1, Math.round(w * scale)),
+    height: Math.max(1, Math.round(h * scale)),
+  };
+}
+
 function makeParagraph(
   children: (DocxTextRun | ExternalHyperlink)[],
   opts?: {
@@ -271,10 +286,10 @@ export async function exportDocumentToDocx(params: {
       if (uniqueAffs.length <= 1) {
         const namesLine = authorEntries.map((a) => a.name.trim()).filter(Boolean).join(', ');
         if (namesLine) {
-          docChildren.push(makeParagraph([makeTextRun(namesLine)], { alignment: AlignmentType.CENTER }));
+          docChildren.push(mp([makeTextRun(namesLine)], { alignment: AlignmentType.CENTER }));
         }
         if (uniqueAffs[0]) {
-          docChildren.push(makeParagraph([makeTextRun(uniqueAffs[0])], { alignment: AlignmentType.CENTER }));
+          docChildren.push(mp([makeTextRun(uniqueAffs[0])], { alignment: AlignmentType.CENTER }));
         }
       } else {
         const authorRuns: DocxTextRun[] = [];
@@ -294,10 +309,10 @@ export async function exportDocumentToDocx(params: {
             );
           }
         });
-        docChildren.push(makeParagraph(authorRuns, { alignment: AlignmentType.CENTER }));
+        docChildren.push(mp(authorRuns, { alignment: AlignmentType.CENTER }));
         uniqueAffs.forEach((aff, idx) => {
           docChildren.push(
-            makeParagraph(
+            mp(
               [
                 new DocxTextRun({
                   text: String(idx + 1),
@@ -316,7 +331,7 @@ export async function exportDocumentToDocx(params: {
     } else {
       const authorsLine = [meta.author, meta.coAuthors].filter(Boolean).join(', ');
       if (authorsLine) {
-        docChildren.push(makeParagraph([makeTextRun(authorsLine)], { alignment: AlignmentType.CENTER }));
+        docChildren.push(mp([makeTextRun(authorsLine)], { alignment: AlignmentType.CENTER }));
       }
       if (meta.affiliation) {
         docChildren.push(mp([makeTextRun(meta.affiliation)], { alignment: AlignmentType.CENTER }));
@@ -341,10 +356,10 @@ export async function exportDocumentToDocx(params: {
       for (const noteLine of noteParagraphs) {
         docChildren.push(mp([makeTextRun(noteLine)], { firstLine: firstLineTwip || undefined }));
       }
-    } else if (!isApa && meta.date) {
+    } else if (!isApa) {
       if (meta.course) docChildren.push(mp([makeTextRun(meta.course)], { alignment: AlignmentType.CENTER }));
       if (meta.instructor) docChildren.push(mp([makeTextRun(meta.instructor)], { alignment: AlignmentType.CENTER }));
-      docChildren.push(mp([makeTextRun(meta.date)], { alignment: AlignmentType.CENTER }));
+      if (meta.date) docChildren.push(mp([makeTextRun(meta.date)], { alignment: AlignmentType.CENTER }));
     }
     } // end !isBlind
 
@@ -374,27 +389,28 @@ export async function exportDocumentToDocx(params: {
   }
 
   // ---- MLA 9 First-Page Header Block (no cover page; group projects list each author on their own line) ----
-  if (!isApa && !options.includeMlaCoverPage) {
-    const mlaAuthorLines =
-      meta.authorsList && meta.authorsList.some((a) => a.name.trim())
-        ? meta.authorsList.map((a) => a.name.trim()).filter(Boolean)
-        : [
-            meta.author,
-            ...(meta.coAuthors
-              ? meta.coAuthors.split(',').map((s) => s.trim())
-              : []),
-          ].filter((l) => l.trim());
+  if (!isApa && !showSeparateTitlePage) {
+    const mlaAuthorLines = isBlind
+      ? ['[Author Name Omitted for Double-Blind Review]']
+      : meta.authorsList && meta.authorsList.some((a) => a.name.trim())
+      ? meta.authorsList.map((a) => a.name.trim()).filter(Boolean)
+      : [
+          meta.author,
+          ...(meta.coAuthors
+            ? meta.coAuthors.split(',').map((s) => s.trim())
+            : []),
+        ].filter((l) => l.trim());
     const mlaLines = [...mlaAuthorLines, meta.instructor, meta.course, meta.date].filter((l) => l.trim());
     for (const line of mlaLines) {
-      docChildren.push(makeParagraph([makeTextRun(line)]));
+      docChildren.push(mp([makeTextRun(line)]));
     }
     docChildren.push(
-      makeParagraph([makeTextRun(toTitleCase(docTitle, 'mla9'))], { alignment: AlignmentType.CENTER })
+      mp([makeTextRun(toTitleCase(docTitle, 'mla9'))], { alignment: AlignmentType.CENTER })
     );
   } else if (isApa) {
     // Repeat bold centered title at top of body page 1 (APA 7 rule)
     docChildren.push(
-      makeParagraph([makeTextRun(toTitleCase(docTitle, 'apa7'), { bold: true })], {
+      mp([makeTextRun(toTitleCase(docTitle, 'apa7'), { bold: true })], {
         alignment: AlignmentType.CENTER,
       })
     );
@@ -504,7 +520,7 @@ export async function exportDocumentToDocx(params: {
       if (block.type === 'heading4' || block.type === 'heading5') {
         const text = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
         docChildren.push(
-          makeParagraph(
+          mp(
             [
               new DocxTextRun({
                 text,
@@ -527,8 +543,9 @@ export async function exportDocumentToDocx(params: {
           text: applyTextTransforms(r.text, options, block.id, inTextMatches),
         }));
         docChildren.push(
-          makeParagraph(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
+          mp(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
             leftIndent: 720,
+            alignment: bodyAlign,
           })
         );
         continue;
@@ -549,16 +566,16 @@ export async function exportDocumentToDocx(params: {
                 new ImageRun({
                   type: nextBlock.image!.extension,
                   data: nextBlock.image!.data,
-                  transformation: {
-                    width: Math.min(480, nextBlock.image!.widthPx),
-                    height: Math.min(360, nextBlock.image!.heightPx),
-                  },
+                  transformation: fitImageWithinBox(
+                    nextBlock.image!.widthPx,
+                    nextBlock.image!.heightPx
+                  ),
                 }),
               ],
             })
           );
           const displayText = useSuggested && auditItem ? auditItem.suggestedLabel : rawText;
-          docChildren.push(makeParagraph([makeTextRun(displayText)]));
+          docChildren.push(mp([makeTextRun(displayText)]));
           i += 1;
           continue;
         }
@@ -570,16 +587,16 @@ export async function exportDocumentToDocx(params: {
             const prefixWord = block.type === 'tableCaption' ? 'Table' : 'Figure';
             const numMatch = m[1].match(/\d+/);
             const labelLine = `${prefixWord} ${numMatch?.[0] ?? '1'}`;
-            docChildren.push(makeParagraph([makeTextRun(labelLine, { bold: true })]));
+            docChildren.push(mp([makeTextRun(labelLine, { bold: true })]));
             if (m[2].trim()) {
-              docChildren.push(makeParagraph([makeTextRun(toTitleCase(m[2].trim()), { italic: true })]));
+              docChildren.push(mp([makeTextRun(toTitleCase(m[2].trim()), { italic: true })]));
             }
             continue;
           }
         }
 
         const displayText = useSuggested && auditItem ? auditItem.suggestedLabel : rawText;
-        docChildren.push(makeParagraph([makeTextRun(displayText)]));
+        docChildren.push(mp([makeTextRun(displayText)]));
         continue;
       }
 
@@ -629,7 +646,7 @@ export async function exportDocumentToDocx(params: {
         const nextText = nextBlock?.runs.map((r) => r.text).join('').trim() ?? '';
         const nextIsNote = nextBlock?.type === 'paragraph' && /^(?:Note\.|Source:)/i.test(nextText);
         if (!nextIsNote) {
-          docChildren.push(makeParagraph([makeTextRun('')]));
+          docChildren.push(mp([makeTextRun('')]));
         }
         continue;
       }
@@ -643,10 +660,7 @@ export async function exportDocumentToDocx(params: {
               new ImageRun({
                 type: block.image.extension,
                 data: block.image.data,
-                transformation: {
-                  width: Math.min(480, block.image.widthPx),
-                  height: Math.min(360, block.image.heightPx),
-                },
+                transformation: fitImageWithinBox(block.image.widthPx, block.image.heightPx),
               }),
             ],
           })
@@ -660,9 +674,10 @@ export async function exportDocumentToDocx(params: {
           text: applyTextTransforms(r.text, options, block.id, inTextMatches),
         }));
         docChildren.push(
-          makeParagraph(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
+          mp(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
             leftIndent: 720,
             hanging: 360,
+            alignment: bodyAlign,
           })
         );
         continue;

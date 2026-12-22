@@ -17,7 +17,7 @@ const JOB_LABELS: Record<ActivityJobType, string> = {
   download_template_docx: 'Download Template (.docx)',
   download_formatted_docx: 'Download Formatted (.docx)',
   download_change_report: 'Download Report (.txt)',
-  import_citations: 'Import BibTeX / RIS',
+  import_citations: 'Import BibTeX / RIS / CSV',
 };
 
 interface AdminLogViewProps {

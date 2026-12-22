@@ -164,9 +164,9 @@ const MANUAL_SECTIONS: ManualSection[] = [
           'You can browse the Home page, inspect live template previews, read this User Manual, compare Style Guides, and review the Privacy policy without logging in.',
       },
       {
-        title: 'Sign in with Google when performing an action',
+        title: 'Sign in with Google for document actions',
         detail:
-          'Whenever you download a .docx file, upload a manuscript, load a sample draft, import citations, or export a report, Formattix prompts a quick Google Sign-In popup. Only your email, display name, timestamp, and operation type are logged for auditing.',
+          'Browsing, previews, downloading the User Manual PDF, and downloading the blank CSV reference template work without signing in. Whenever you download a .docx file, upload a manuscript, load the Format sample draft, import citations in Format, or export a change report, Formattix prompts a quick Google Sign-In popup. Only your email, display name, timestamp, operation type, and base style profile are logged for auditing.',
       },
       {
         title: 'Use Word (.docx) files for uploads',
@@ -219,7 +219,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       {
         title: '01. Select Your Requirements',
         detail:
-          'Use the dropdown menus to pick your Citation Style (APA 7 or MLA 9) and Publication Type: Student Paper / Assignment, Research Article / Journal Manuscript, Thesis, Dissertation, Project Report, Book Chapter / Monograph, or Conference Paper.',
+          'Use the dropdown menus to pick your Citation Style (APA 7, MLA 9, or Custom Format for journals/conferences) and Publication Type: Student Paper / Assignment, Research Article / Journal Manuscript, Thesis, Dissertation, Project Report, Book Chapter / Monograph, or Conference Paper.',
       },
       {
         title: '02. Sections to Include (Optional)',
@@ -580,7 +580,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       {
         title: 'Minimal audit log only',
         detail:
-          'After Google Sign-In, only the account email, display name, server timestamp, operation type (e.g., template download), and chosen style (APA 7 or MLA 9) are recorded—protected by server-enforced Firestore security rules.',
+          'After Google Sign-In, only the account email, display name, server timestamp, operation type (e.g., template download), and chosen base style (APA 7, MLA 9, or Custom Format base) are recorded—protected by server-enforced Firestore security rules.',
       },
       {
         title: 'Still have a question?',
@@ -630,7 +630,7 @@ const FILE_FORMAT_ROWS = [
 const FAQ_ITEMS = [
   {
     q: 'Why does Formattix ask me to sign in with Google?',
-    a: 'Browsing the site, previews, Style Guides, and this User Manual are completely open. Google Sign-In is only requested when performing an operation (uploads, downloads, sample loading, or citation imports) so that basic operation timestamps can be audited without storing any of your document content.',
+    a: 'Browsing the site, previews, Style Guides, this User Manual PDF, and the blank CSV reference template are completely open. Google Sign-In is requested for .docx uploads/downloads, loading the Format sample draft, importing citations in Format, and exporting change reports so basic operation timestamps can be audited without storing any document content.',
   },
   {
     q: 'Can I upload a PDF, Google Doc, or old .doc file directly?',

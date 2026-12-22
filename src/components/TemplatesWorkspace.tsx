@@ -148,7 +148,12 @@ export function TemplatesWorkspace({
   );
 
   const built = useMemo(() => {
-    const base = buildPlaceholderTemplate(targetStyle, publicationType, sections);
+    const base = buildPlaceholderTemplate(
+      targetStyle,
+      publicationType,
+      sections,
+      isCustom ? customStyle : undefined
+    );
     if (!isCustom || customStyle.requiredSections.length === 0) return base;
     const additions = buildRequiredDeclarationBlocks(customStyle.requiredSections, base.blocks);
     if (additions.length === 0) return base;

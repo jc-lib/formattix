@@ -43,6 +43,7 @@ import {
 import {
   buildRequiredDeclarationBlocks,
   getEffectiveTargetStyle,
+  hasRequiredSectionHeading,
   REQUIRED_SECTION_OPTIONS,
 } from '../lib/customStyle';
 import { exportDocumentToDocx } from '../lib/docxExporter';
@@ -246,16 +247,18 @@ function deserializeItems(items: SerializedComposeItem[]): ComposeItem[] {
   }));
 }
 
+const SAMPLE_INTRO_APA =
+  'Introduce your topic, explain its significance, and outline the purpose of your manuscript directly beneath the repeated bold title (APA 7 omits an “Introduction” heading). Consistent structure helps readers follow your argument clearly (Walker, 2022, p. 118).';
+const SAMPLE_INTRO_MLA =
+  'Introduce your topic, explain its significance, and outline the purpose of your manuscript directly beneath your centered title. Consistent structure helps readers follow your argument clearly (Walker 118).';
+
 function buildSampleComposeItems(style: StyleId): ComposeItem[] {
   // Per APA 7 Section 2.27, do NOT begin with an "Introduction" Level 1 heading — start directly beneath the repeated bold title.
   return [
     {
       id: createId('ci'),
       kind: 'paragraph',
-      text:
-        style === 'apa7'
-          ? 'Introduce your topic, explain its significance, and outline the purpose of your manuscript directly beneath the repeated bold title (APA 7 omits an “Introduction” heading). Consistent structure helps readers follow your argument clearly (Walker, 2022, p. 118).'
-          : 'Introduce your topic, explain its significance, and outline the purpose of your manuscript directly beneath your centered title. Consistent structure helps readers follow your argument clearly (Walker 118).',
+      text: style === 'apa7' ? SAMPLE_INTRO_APA : SAMPLE_INTRO_MLA,
     },
     {
       id: createId('ci'),
@@ -647,13 +650,10 @@ export function ComposeWorkspace({
       .filter(Boolean).length;
     const missingSections = isCustom
       ? customStyle.requiredSections.filter((id) => {
-          const meta = REQUIRED_SECTION_OPTIONS.find((opt) => opt.id === id);
-          if (!meta) return false;
-          const token = meta.label.toLowerCase().split(' ')[0];
           return !items.some(
             (it) =>
               (it.kind === 'heading1' || it.kind === 'heading2' || it.kind === 'heading3') &&
-              it.text.trim().toLowerCase().includes(token)
+              hasRequiredSectionHeading(it.text, id)
           );
         })
       : [];
@@ -675,6 +675,26 @@ export function ComposeWorkspace({
 
   const handleStyleModeChange = (nextMode: StyleMode) => {
     setStyleMode(nextMode);
+    const nextEffective: StyleId =
+      nextMode === 'custom' ? getEffectiveTargetStyle(customStyle) : nextMode;
+    // Keep untouched default sample prose synchronized with the selected style
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.kind === 'paragraph' && (it.text === SAMPLE_INTRO_APA || it.text === SAMPLE_INTRO_MLA)) {
+          return { ...it, text: nextEffective === 'apa7' ? SAMPLE_INTRO_APA : SAMPLE_INTRO_MLA };
+        }
+        if (
+          it.kind === 'heading1' &&
+          (it.text === 'Literature Review' || it.text === 'Background and Critical Context')
+        ) {
+          return {
+            ...it,
+            text: nextEffective === 'apa7' ? 'Literature Review' : 'Background and Critical Context',
+          };
+        }
+        return it;
+      })
+    );
     if (nextMode === 'custom') {
       setCustomModalOpen(true);
     }
@@ -1058,7 +1078,7 @@ export function ComposeWorkspace({
     <div className="mx-auto max-w-[1440px] px-6 py-8">
       {/* Page Heading & Local Draft Toolbar */}
       <div className="mb-7 flex flex-col gap-5 border-b border-[var(--color-line)] pb-6 xl:flex-row xl:items-end xl:justify-between">
-        <div className="min-w-0 max-w-2xl">
+        <div className="min-w-0 max-w-lg">
           <h1 className="font-display text-3xl font-semibold tracking-tight text-[var(--color-brand-navy)] text-balance">
             Compose Manuscript
           </h1>
@@ -1067,12 +1087,12 @@ export function ComposeWorkspace({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 xl:flex-nowrap shrink-0">
           <button
             type="button"
             onClick={() => setShowPreview((v) => !v)}
             aria-pressed={showPreview}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2DD4CF] ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2DD4CF] ${
               showPreview
                 ? 'bg-[#061E45] text-white ring-2 ring-[#00A6A6]/60 hover:bg-[#0B2D63]'
                 : 'bg-[#007A82] text-white hover:bg-[#006168]'
@@ -1089,7 +1109,7 @@ export function ComposeWorkspace({
           <button
             type="button"
             onClick={handleSaveDraftFile}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-3.5 py-2 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:border-[var(--color-brand-blue)] hover:text-[var(--color-brand-blue)] whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:border-[var(--color-brand-blue)] hover:text-[var(--color-brand-blue)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Save className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Save Draft (.json)</span>
@@ -1098,7 +1118,7 @@ export function ComposeWorkspace({
           <button
             type="button"
             onClick={() => resumeFileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-3.5 py-2 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:border-[var(--color-brand-blue)] hover:text-[var(--color-brand-blue)] whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-xs font-semibold text-[var(--color-ink)] transition-colors hover:border-[var(--color-brand-blue)] hover:text-[var(--color-brand-blue)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Resume Draft</span>
@@ -1118,7 +1138,7 @@ export function ComposeWorkspace({
           <button
             type="button"
             onClick={handleClearDraft}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line)] bg-white px-3 py-2 text-xs font-medium text-[var(--color-ink-muted)] transition-colors hover:border-[var(--color-err)] hover:text-[var(--color-err)] whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line)] bg-white px-2.5 py-2 text-xs font-medium text-[var(--color-ink-muted)] transition-colors hover:border-[var(--color-err)] hover:text-[var(--color-err)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Clear</span>
@@ -1128,7 +1148,7 @@ export function ComposeWorkspace({
             type="button"
             onClick={handleExportDocx}
             disabled={downloading}
-            className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-brand-navy)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-brand-blue)] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-navy)] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-brand-blue)] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 text-[#2DD4CF]" aria-hidden="true" />
             <span>{downloading ? 'Exporting…' : 'Export .docx'}</span>
@@ -1545,7 +1565,7 @@ export function ComposeWorkspace({
           {/* 02. Structured Manuscript Body & Media */}
           <div className="rounded-xl border border-[var(--color-line)] bg-white">
             {/* Sticky heading + add-block toolbar locked beneath the site header while scrolling this section */}
-            <div className="sticky top-[72px] sm:top-[88px] lg:top-[92px] z-20 rounded-t-xl border-b border-[var(--color-line)] bg-white/95 p-4 sm:px-5 backdrop-blur-sm shadow-[0_4px_12px_rgba(6,30,69,0.06)] space-y-3">
+            <div className="sticky top-[71px] sm:top-[87px] lg:top-[91px] z-20 rounded-t-xl border-b border-[var(--color-line)] bg-white p-4 sm:px-5 shadow-[0_6px_14px_rgba(6,30,69,0.08)] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--color-brand-navy)]">
                   02. Manuscript Body &amp; Media ({items.length})
@@ -1655,7 +1675,7 @@ export function ComposeWorkspace({
                     <div
                       key={item.id}
                       id={`compose-block-${item.id}`}
-                      className="scroll-mt-[230px] rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-subtle)]/40 p-3.5 space-y-2.5"
+                      className="scroll-mt-[260px] rounded-lg border border-[var(--color-line)] bg-[var(--color-surface-subtle)]/40 p-3.5 space-y-2.5"
                     >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-brand-navy)]">
@@ -1983,9 +2003,9 @@ export function ComposeWorkspace({
           </div>
         </section>
 
-        {/* Right Pane: Optional Live Paged Preview */}
+        {/* Right Pane: Optional Live Paged Preview (sticky so it stays visible while editing long drafts) */}
         {showPreview && (
-          <section className="lg:col-span-6">
+          <section className="lg:col-span-6 lg:sticky lg:top-[104px] lg:self-start">
             <div className="mb-3 flex items-center justify-between gap-2 text-xs text-[var(--color-ink-muted)]">
               <span>
                 Live Preview · {isCustom ? `${customStyle.name || 'Custom'} (Custom)` : STYLE_PROFILES[targetStyle].name} · {pubCfg.label}

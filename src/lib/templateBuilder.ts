@@ -1,5 +1,6 @@
 import type {
   CitationRecord,
+  CustomStyleProfile,
   DocumentBlock,
   PaperMode,
   PublicationType,
@@ -126,22 +127,47 @@ export function buildPlaceholderMetadata(
 export function buildPlaceholderTemplate(
   style: StyleId,
   pubType: PublicationType,
-  sections: TemplateSectionFlags
+  sections: TemplateSectionFlags,
+  customStyle?: CustomStyleProfile
 ): { blocks: DocumentBlock[]; citations: CitationRecord[] } {
-  const isApa = style === 'apa7';
+  const isApa = customStyle ? customStyle.citationSystem !== 'mla9' : style === 'apa7';
+  const isNumbered = customStyle?.citationSystem === 'numbered';
   const blocks: DocumentBlock[] = [];
+
+  const spacingNote = customStyle
+    ? customStyle.lineSpacing === 1
+      ? 'single-space all lines'
+      : customStyle.lineSpacing === 2
+      ? 'double-space all lines'
+      : `use ${customStyle.lineSpacing}× line spacing`
+    : 'double-space all lines';
+  const indentNote = customStyle
+    ? customStyle.firstLineIndentIn > 0
+      ? `indent the first line ${customStyle.firstLineIndentIn} in`
+      : 'use no first-line indentation'
+    : 'indent the first line 0.5 in';
+  const alignNote = customStyle
+    ? customStyle.alignment === 'justify'
+      ? 'justify body text'
+      : 'align text flush left (ragged right)'
+    : 'align text flush left (ragged right)';
+  const citeNote = isNumbered
+    ? 'Cite sources sequentially in brackets like [1]'
+    : isApa
+    ? 'Cite a source in parentheses like (Author, Year, p. #) or narratively as Author (Year)'
+    : 'Cite sources in parentheses with no comma like (Author #)';
+
+  const openingText = customStyle
+    ? `[Opening paragraph: Replace this placeholder with your introduction. ${indentNote.charAt(0).toUpperCase() + indentNote.slice(1)}, ${spacingNote}, ${alignNote}, and place one space after periods. ${citeNote}.]`
+    : isApa
+    ? '[Opening paragraph: Replace this placeholder with your introduction. Note that APA 7th edition does NOT use an “Introduction” heading—begin directly beneath your repeated bold centered title. Indent the first line 0.5 in, double-space all lines, align text flush left (ragged right), and place one space after periods. Cite a source in parentheses like (Author, Year, p. #) or narratively as Author (Year).]'
+    : '[Opening paragraph: Replace this placeholder with your introduction directly beneath your centered plain-text title. Indent the first line 0.5 in, double-space every line with no extra blank lines between paragraphs, align text flush left (ragged right), and place one space after periods. Cite sources in parentheses with no comma like (Author #).]';
 
   // Opening body paragraph — per APA 7, do NOT put an "Introduction" Level 1 heading right below the repeated bold title.
   blocks.push({
     id: createId('tpl'),
     type: 'paragraph',
-    runs: [
-      {
-        text: isApa
-          ? '[Opening paragraph: Replace this placeholder with your introduction. Note that APA 7th edition does NOT use an “Introduction” heading—begin directly beneath your repeated bold centered title. Indent the first line 0.5 in, double-space all lines, align text flush left (ragged right), and place one space after periods. Cite a source in parentheses like (Author, Year, p. #) or narratively as Author (Year).]'
-          : '[Opening paragraph: Replace this placeholder with your introduction directly beneath your centered plain-text title. Indent the first line 0.5 in, double-space every line with no extra blank lines between paragraphs, align text flush left (ragged right), and place one space after periods. Cite sources in parentheses with no comma like (Author #).]',
-      },
-    ],
+    runs: [{ text: openingText }],
   });
 
   if (sections.includeLiteratureReview) {
@@ -155,7 +181,9 @@ export function buildPlaceholderTemplate(
       type: 'paragraph',
       runs: [
         {
-          text: isApa
+          text: customStyle
+            ? `[Synthesize prior peer-reviewed studies and theoretical frameworks relevant to your research question. Notice this Level 1 heading is ${customStyle.numberedHeadings ? 'numbered, flush left, bold' : isApa ? 'centered, bold' : 'flush left, bold'}, and in Title Case.]`
+            : isApa
             ? '[Synthesize prior peer-reviewed studies and theoretical frameworks relevant to your research question. Notice this Level 1 heading is centered, bold, and in Title Case. Keep every paragraph double-spaced with a 0.5 in first-line indent.]'
             : '[Synthesize existing scholarship, primary texts, and critical debates relevant to your thesis. This top-level heading is flush left, bold, and in Title Case—keep heading styles consistent throughout your document.]',
         },
@@ -490,7 +518,9 @@ export function buildPlaceholderTemplate(
             { lastName: '[AuthorLastName]', firstName: 'First', middleInitial: 'M.', raw: '[AuthorLastName], First M.', isInitialOnly: false },
           ],
           year: '2026',
-          title: '[Journal article title in sentence case for APA or title case for MLA]',
+          title: isApa
+            ? '[Journal article title in sentence case]'
+            : '[Journal Article Title in Title Case]',
           containerTitle: '[Journal Title]',
           volume: '[Vol]',
           issue: '[Issue]',

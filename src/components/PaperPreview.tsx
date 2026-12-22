@@ -276,7 +276,7 @@ export function PaperPreview({
             )}
           </div>
           <div className="mt-4 text-center font-sans text-[11px] text-neutral-400">
-            Title Page · {profile.shortName} · {options.pageSize === 'a4' ? 'A4' : 'US Letter'} · 1 in margins
+            Title Page · {custom ? `${custom.name || 'Custom'}` : profile.shortName} · {(custom ? custom.pageSize : options.pageSize) === 'a4' ? 'A4' : 'US Letter'} · {custom ? `${custom.marginTopIn}/${custom.marginBottomIn}/${custom.marginLeftIn}/${custom.marginRightIn} in` : '1 in'} margins
           </div>
         </article>
       )}
@@ -316,18 +316,19 @@ export function PaperPreview({
         {renderHeader(bodyStartPageNumber)}
 
         {/* MLA 9 First Page header block (group projects list each author on their own line) */}
-        {!isApa && !options.includeMlaCoverPage && (
+        {!isApa && !showSeparateTitlePage && (
           <div className="mb-1">
             {(() => {
-              const mlaAuthors =
-                meta.authorsList && meta.authorsList.some((a) => a.name.trim())
-                  ? meta.authorsList.map((a) => a.name.trim()).filter(Boolean)
-                  : [
-                      meta.author,
-                      ...(meta.coAuthors
-                        ? meta.coAuthors.split(',').map((s) => s.trim())
-                        : []),
-                    ].filter((l) => l.trim());
+              const mlaAuthors = isBlind
+                ? ['[Author Name Omitted for Double-Blind Review]']
+                : meta.authorsList && meta.authorsList.some((a) => a.name.trim())
+                ? meta.authorsList.map((a) => a.name.trim()).filter(Boolean)
+                : [
+                    meta.author,
+                    ...(meta.coAuthors
+                      ? meta.coAuthors.split(',').map((s) => s.trim())
+                      : []),
+                  ].filter((l) => l.trim());
               return mlaAuthors.map((name, idx) => <p key={idx}>{name}</p>);
             })()}
             {meta.instructor && <p>{meta.instructor}</p>}
@@ -541,10 +542,18 @@ export function PaperPreview({
             }
 
             if (block.type === 'image' && block.image) {
-              const prevCaption =
-                !isApa && idx > 0 && bodyBlocks[idx - 1].type === 'figureCaption'
-                  ? bodyBlocks[idx - 1].runs.map((r) => r.text).join('').trim()
-                  : null;
+              const prevBlock = !isApa && idx > 0 ? bodyBlocks[idx - 1] : null;
+              let prevCaption: string | null = null;
+              let prevCaptionFixed = false;
+              if (prevBlock && prevBlock.type === 'figureCaption') {
+                const audit = mediaAudit.find((m) => m.blockId === prevBlock.id);
+                const applyFix = Boolean(options.applyCaptionFixes && audit && audit.applyFix);
+                prevCaption =
+                  applyFix && audit
+                    ? audit.suggestedLabel
+                    : prevBlock.runs.map((r) => r.text).join('').trim();
+                prevCaptionFixed = applyFix;
+              }
               return (
                 <div key={block.id} className="my-4">
                   <div className="flex flex-col items-center">
@@ -554,7 +563,17 @@ export function PaperPreview({
                       className="max-h-[300px] max-w-full object-contain"
                     />
                   </div>
-                  {prevCaption && <p className="mt-2">{prevCaption}</p>}
+                  {prevCaption && (
+                    <p
+                      className={`mt-2 ${
+                        options.highlightChangesInPreview && prevCaptionFixed
+                          ? 'bg-amber-50/90 px-1 rounded-xs'
+                          : ''
+                      }`}
+                    >
+                      {prevCaption}
+                    </p>
+                  )}
                 </div>
               );
             }
@@ -600,8 +619,8 @@ export function PaperPreview({
           className="paper-sheet mx-auto flex w-full max-w-[680px] flex-col bg-white px-12 py-10 text-black sm:px-14 sm:py-12"
           style={{
             fontFamily: font.cssFamily,
-            fontSize: `${Math.min(13, font.defaultSizePt * 1.02)}px`,
-            lineHeight: 2,
+            fontSize: `${Math.min(13.5, effectiveFontPt * 1.02)}px`,
+            lineHeight: effectiveLineHeight,
             minHeight: '540px',
           }}
         >
@@ -658,8 +677,8 @@ export function PaperPreview({
           className="paper-sheet mx-auto flex w-full max-w-[680px] flex-col bg-white px-12 py-10 text-black sm:px-14 sm:py-12"
           style={{
             fontFamily: font.cssFamily,
-            fontSize: `${Math.min(13, font.defaultSizePt * 1.02)}px`,
-            lineHeight: 2,
+            fontSize: `${Math.min(13.5, effectiveFontPt * 1.02)}px`,
+            lineHeight: effectiveLineHeight,
             minHeight: '540px',
           }}
         >
@@ -669,14 +688,14 @@ export function PaperPreview({
               if (block.type === 'heading1') {
                 return (
                   <p key={block.id} className="text-center font-bold">
-                    {toTitleCase(block.runs.map((r) => r.text).join(''))}
+                    {toTitleCase(block.runs.map((r) => r.text).join(''), options.targetStyle)}
                   </p>
                 );
               }
               if (block.type === 'heading2') {
                 return (
                   <p key={block.id} className="text-left font-bold">
-                    {toTitleCase(block.runs.map((r) => r.text).join(''))}
+                    {toTitleCase(block.runs.map((r) => r.text).join(''), options.targetStyle)}
                   </p>
                 );
               }
@@ -695,7 +714,17 @@ export function PaperPreview({
                               }`}
                             >
                               {row.map((cell, cIdx) => (
-                                <td key={cIdx} className="px-2 py-1.5 text-left">
+                                <td
+                                  key={cIdx}
+                                  colSpan={cell.colSpan}
+                                  className={`px-2 py-1.5 ${
+                                    cell.align === 'center'
+                                      ? 'text-center'
+                                      : cell.align === 'right'
+                                      ? 'text-right'
+                                      : 'text-left'
+                                  }`}
+                                >
                                   {renderRuns(cell.runs)}
                                 </td>
                               ))}

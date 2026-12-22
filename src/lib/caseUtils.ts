@@ -44,10 +44,11 @@ const MLA_PREPOSITIONS = new Set([
  */
 export function toTitleCase(input: string, style: 'apa7' | 'mla9' = 'apa7'): string {
   if (!input.trim()) return input;
-  const tokens = input.split(/(\s+)/);
+  // Split around whitespace and em/en dashes while keeping delimiters so "Title—Subtitle" capitalizes Subtitle.
+  const tokens = input.split(/(\s+|[—–])/);
   const wordIndices: number[] = [];
   tokens.forEach((tok, idx) => {
-    if (tok.trim()) wordIndices.push(idx);
+    if (tok.trim() && !/^[—–]$/.test(tok)) wordIndices.push(idx);
   });
 
   let capitalizeNext = true;
@@ -55,6 +56,10 @@ export function toTitleCase(input: string, style: 'apa7' | 'mla9' = 'apa7'): str
   return tokens
     .map((tok, idx) => {
       if (!tok.trim()) return tok;
+      if (/^[—–]$/.test(tok)) {
+        capitalizeNext = true;
+        return tok;
+      }
       const isFirst = idx === wordIndices[0];
       const isLast = idx === wordIndices[wordIndices.length - 1];
 
@@ -65,7 +70,11 @@ export function toTitleCase(input: string, style: 'apa7' | 'mla9' = 'apa7'): str
           const clean = part.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '').toLowerCase();
           if (!clean) return part;
 
-          const forceCap = capitalizeNext || isFirst || isLast || pIdx > 0;
+          const isSubLast = pIdx === subParts.length - 1;
+          const forceCap =
+            ((capitalizeNext || isFirst) && pIdx === 0) ||
+            (isLast && isSubLast) ||
+            (style === 'apa7' && pIdx > 0);
           if (forceCap) {
             return capitalizeWord(part.toLowerCase());
           }
@@ -93,13 +102,17 @@ export function toTitleCase(input: string, style: 'apa7' | 'mla9' = 'apa7'): str
 export function toSentenceCase(input: string): { text: string; needsProperNounCheck: boolean } {
   if (!input.trim()) return { text: input, needsProperNounCheck: false };
 
-  const tokens = input.split(/(\s+)/);
+  const tokens = input.split(/(\s+|[—–])/);
   let capitalizeNext = true;
   let lowercasedInteriorCapital = false;
 
   const output = tokens
     .map((tok) => {
       if (!tok.trim()) return tok;
+      if (/^[—–]$/.test(tok)) {
+        capitalizeNext = true;
+        return tok;
+      }
 
       const subParts = tok.split('-');
       const transformed = subParts
@@ -114,7 +127,7 @@ export function toSentenceCase(input: string): { text: string; needsProperNounCh
             return capitalizeWord(part.toLowerCase());
           }
 
-          if (stripped === 'I' || lower === 'i' && part === 'I') {
+          if (stripped === 'I') {
             return part;
           }
 
@@ -142,10 +155,21 @@ export function toSentenceCase(input: string): { text: string; needsProperNounCh
 }
 
 export function normalizeWhitespace(input: string): string {
-  return input
+  // Preserve spaced ellipses (". . .") used in APA/MLA quotations
+  const ellipsisTokens: string[] = [];
+  const protectedText = input.replace(/(?:\.\s+){2}\./g, (match) => {
+    const token = `__FORMATTIX_ELLIPSIS_${ellipsisTokens.length}__`;
+    ellipsisTokens.push(match.replace(/\s+/g, ' '));
+    return token;
+  });
+  let normalized = protectedText
     .replace(/\u00A0/g, ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\s+([,.;:?!])/g, '$1');
+  ellipsisTokens.forEach((orig, idx) => {
+    normalized = normalized.replace(`__FORMATTIX_ELLIPSIS_${idx}__`, orig);
+  });
+  return normalized;
 }
 
 export function applySmartQuotes(input: string): string {
@@ -184,8 +208,6 @@ export function formatShortTitle(title: string, maxChars = 50): string {
 export function formatDateForStyle(isoOrRaw: string, style: 'apa7' | 'mla9'): string {
   const raw = isoOrRaw.trim();
   if (!raw) return '';
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return raw;
 
   const monthsLong = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -196,9 +218,23 @@ export function formatDateForStyle(isoOrRaw: string, style: 'apa7' | 'mla9'): st
     'July', 'Aug.', 'Sept.', 'Oct.', 'Nov.', 'Dec.',
   ];
 
-  const day = parsed.getDate();
-  const monthIdx = parsed.getMonth();
-  const year = parsed.getFullYear();
+  // Parse YYYY-MM-DD directly to avoid UTC-to-local off-by-one day shifts
+  const isoDateOnly = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  let day: number;
+  let monthIdx: number;
+  let year: number;
+  if (isoDateOnly) {
+    year = Number.parseInt(isoDateOnly[1], 10);
+    monthIdx = Number.parseInt(isoDateOnly[2], 10) - 1;
+    day = Number.parseInt(isoDateOnly[3], 10);
+    if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return raw;
+  } else {
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) return raw;
+    day = parsed.getDate();
+    monthIdx = parsed.getMonth();
+    year = parsed.getFullYear();
+  }
 
   if (style === 'mla9') {
     return `${day} ${monthsMla[monthIdx]} ${year}`;

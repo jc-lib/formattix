@@ -278,15 +278,18 @@ export function parseReferenceEntry(runs: TextRun[], sourceBlockId?: string): Ci
         .replace(/https?:\/\/\S+/gi, '')
         .trim();
 
-      // Check for edited book chapter: "Chapter title. In E. Editor (Ed.), Book title (pp. 10–20). Publisher."
-      const chapterMatch = rest.match(/^(.+?)\.\s+In\s+(.+?)\s*\((Eds?\.)\),\s*([^(]+?)(?:\s*\((?:pp?\.\s*)?([\d–\-,\s]+)\))?\.\s*(.*)$/i);
+      // Check for edited book chapter: "Chapter title. In E. Editor (Ed.), Book title (2nd ed., pp. 10–20). Publisher."
+      const chapterMatch = rest.match(
+        /^(.+?)\.\s+In\s+(.+?)\s*\((Eds?\.)\),\s*([^(]+?)(?:\s*\((?:([^,)]*ed\.)(?:,\s*)?)?(?:(?:pp?\.\s*)?([\d–\-,\s]+))?\))?\.\s*(.*)$/i
+      );
       if (chapterMatch) {
         base.type = 'chapter';
         base.title = chapterMatch[1].trim();
         base.editors = chapterMatch[2].trim();
         base.containerTitle = chapterMatch[4].trim().replace(/\.$/, '');
-        base.pages = chapterMatch[5]?.trim();
-        base.publisher = chapterMatch[6]?.trim().replace(/\.$/, '') || undefined;
+        base.edition = chapterMatch[5]?.trim() || undefined;
+        base.pages = chapterMatch[6]?.trim() || undefined;
+        base.publisher = chapterMatch[7]?.trim().replace(/\.$/, '') || undefined;
         base.confidence = 'high';
         return base;
       }
@@ -342,7 +345,8 @@ export function parseReferenceEntry(runs: TextRun[], sourceBlockId?: string): Ci
 
   // ---- MLA 9 PARSING ----
   if (sourceStyle === 'mla9') {
-    const mlaQuoteMatch = rawText.match(/^(.+?)\.\s*[“"](.+?)[”"]\s*(.+)$/);
+    // Require a period followed by whitespace and opening quote so middle initials / "et al." stay inside author field
+    const mlaQuoteMatch = rawText.match(/^(.+?)\.\s+[“"](.+?)[”"]\s*(.+)$/);
     if (mlaQuoteMatch) {
       base.authors = parseAuthorList(mlaQuoteMatch[1], 'mla9');
       base.title = mlaQuoteMatch[2].trim().replace(/[.,]$/, '');
@@ -384,8 +388,18 @@ export function parseReferenceEntry(runs: TextRun[], sourceBlockId?: string): Ci
       return base;
     }
 
-    // MLA Book: "Author. Book Title. Publisher, 2022."
-    const mlaBookMatch = rawText.match(/^(.+?)\.\s*(.+?)\.\s*([^,]+),\s*(\d{4})\.?$/);
+    // MLA Book: "Author. Book Title. Publisher, 2022." (anchor author boundary with italic title when available)
+    const mlaBookMatch =
+      (italicSegments[0]
+        ? (() => {
+            const idx = rawText.indexOf(italicSegments[0]);
+            if (idx <= 2) return null;
+            const authorPart = rawText.slice(0, idx).trim().replace(/\.$/, '');
+            const afterTitle = rawText.slice(idx + italicSegments[0].length).trim().replace(/^\.\s*/, '');
+            const tail = afterTitle.match(/^([^,]+),\s*(\d{4})\.?$/);
+            return tail ? [rawText, authorPart, italicSegments[0], tail[1], tail[2]] : null;
+          })()
+        : null) || rawText.match(/^(.+?)\.\s+([^.]+?)\.\s*([^,]+),\s*(\d{4})\.?$/);
     if (mlaBookMatch) {
       base.type = 'book';
       base.authors = parseAuthorList(mlaBookMatch[1], 'mla9');
@@ -527,6 +541,13 @@ export function sortCitations(records: CitationRecord[], targetStyle: StyleId = 
         const yearA = (a.year || '').toLowerCase() === 'n.d.' ? '0000' : (a.year || '9999');
         const yearB = (b.year || '').toLowerCase() === 'n.d.' ? '0000' : (b.year || '9999');
         if (yearA !== yearB) return yearA.localeCompare(yearB);
+      } else {
+        // APA 7 Section 9.45: single-author entries precede multi-author entries by the same first author
+        const lenA = a.authors.length;
+        const lenB = b.authors.length;
+        if (lenA === 1 && lenB > 1) return -1;
+        if (lenB === 1 && lenA > 1) return 1;
+        if (groupA !== groupB) return groupA.localeCompare(groupB);
       }
       const titleA = stripLeadingArticle(a.title || a.rawText).toLowerCase();
       const titleB = stripLeadingArticle(b.title || b.rawText).toLowerCase();
@@ -573,13 +594,17 @@ export function formatCitationToRuns(
     }
 
     if (record.type === 'journal') {
-      runs.push({ text: `${ensurePeriod(titleConverted.text)} ` });
+      runs.push({ text: `${ensurePeriod(titleConverted.text)}` });
       if (record.containerTitle) {
+        runs.push({ text: ' ' });
         runs.push({ text: toTitleCase(record.containerTitle), italic: true });
-      }
-      if (record.volume) {
-        // APA 7 Section 9.25: italicize journal title, comma, and volume number (not issue)
-        runs.push({ text: ', ', italic: true });
+        if (record.volume) {
+          // APA 7 Section 9.25: italicize journal title, comma, and volume number (not issue)
+          runs.push({ text: ', ', italic: true });
+          runs.push({ text: record.volume, italic: true });
+        }
+      } else if (record.volume) {
+        runs.push({ text: ' ' });
         runs.push({ text: record.volume, italic: true });
       }
       if (record.issue) {
@@ -602,12 +627,16 @@ export function formatCitationToRuns(
       runs.push({ text: `${ensurePeriod(titleConverted.text)} ` });
       runs.push({ text: 'In ' });
       if (record.editors) {
+        const cleanEditors = record.editors
+          .replace(/^edited\s+by\s+/i, '')
+          .replace(/\s*\((?:Eds?|ed)\.?\)\s*$/i, '')
+          .replace(/;\s*/g, ', ')
+          .trim();
         const isMultipleEditors =
-          /\s(?:&|and)\s/i.test(record.editors) ||
-          (record.editors.match(/,/g)?.length ?? 0) >= 2 ||
-          /;\s*\S/.test(record.editors);
+          /\s(?:&|and)\s/i.test(cleanEditors) ||
+          (cleanEditors.match(/,/g)?.length ?? 0) >= 2;
         const edLabel = isMultipleEditors ? '(Eds.)' : '(Ed.)';
-        runs.push({ text: `${record.editors.replace(/;\s*/g, ', ')} ${edLabel}, ` });
+        runs.push({ text: `${cleanEditors} ${edLabel}, ` });
       }
       if (record.containerTitle) {
         runs.push({ text: toSentenceCase(record.containerTitle).text, italic: true });
@@ -699,7 +728,7 @@ export function formatCitationToRuns(
   const mlaPublisher = record.publisher ? formatMlaPublisher(record.publisher) : '';
 
   if (record.type === 'journal') {
-    runs.push({ text: `“${mlaTitle}.” ` });
+    runs.push({ text: `“${ensurePeriod(mlaTitle)}” ` });
     if (mlaContainer) {
       runs.push({ text: mlaContainer, italic: true });
     }
@@ -725,14 +754,21 @@ export function formatCitationToRuns(
     if (tail.length > 0) {
       runs.push({ text: tail.join(', ') });
     }
-    runs.push({ text: record.doi || record.url ? '. ' : '.' });
+    runs.push({ text: record.doi || record.url ? (tail.length > 0 ? ', ' : '') : '.' });
   } else if (record.type === 'chapter') {
-    runs.push({ text: `“${mlaTitle}.” ` });
+    runs.push({ text: `“${ensurePeriod(mlaTitle)}” ` });
     if (mlaContainer) {
       runs.push({ text: mlaContainer, italic: true });
     }
     const tail: string[] = [];
-    if (record.editors) tail.push(`edited by ${record.editors}`);
+    if (record.editors) {
+      const mlaEditors = record.editors
+        .replace(/^edited\s+by\s+/i, '')
+        .replace(/\s*\((?:Eds?|ed)\.?\)\s*$/i, '')
+        .replace(/\s*&\s*/g, ' and ')
+        .trim();
+      if (mlaEditors) tail.push(`edited by ${mlaEditors}`);
+    }
     if (mlaEdition) tail.push(mlaEdition);
     if (mlaPublisher) tail.push(mlaPublisher);
     if (record.year) tail.push(record.year);
@@ -743,10 +779,10 @@ export function formatCitationToRuns(
     if (tail.length > 0) {
       runs.push({ text: `, ${tail.join(', ')}` });
     }
-    runs.push({ text: record.doi || record.url ? '. ' : '.' });
+    runs.push({ text: record.doi || record.url ? ', ' : '.' });
   } else if (record.type === 'website') {
     if (mlaContainer) {
-      runs.push({ text: `“${mlaTitle}.” ` });
+      runs.push({ text: `“${ensurePeriod(mlaTitle)}” ` });
       runs.push({ text: mlaContainer, italic: true });
       if (mlaDate) runs.push({ text: `, ${mlaDate}` });
     } else {
@@ -760,7 +796,7 @@ export function formatCitationToRuns(
     runs.push({ text: '. ' });
     const tail = [mlaPublisher, record.year].filter(Boolean);
     if (tail.length > 0) runs.push({ text: tail.join(', ') });
-    runs.push({ text: record.doi || record.url ? ', ' : '.' });
+    runs.push({ text: record.doi || record.url ? (tail.length > 0 ? ', ' : '') : '.' });
   }
 
   // MLA 9 (Purdue Slide 40 & Douglas PDF pp. 3–11): keep https://doi.org/ for DOIs; omit http(s):// on regular URLs
@@ -818,9 +854,12 @@ export function detectAndConvertInTextCitations(
       const inner = match[1].trim();
 
       // Detect APA parenthetical: "Smith, 2020" / "Smith & Doe, 2020, p. 45" / "Smith et al., 2020; Jones, 2019"
+      const apaPartRx =
+        /^[A-Z][A-Za-z'’\-]+(?:\s+(?:&|and)\s+[A-Z][A-Za-z'’\-]+|\s+et\s+al\.?)?,\s*(?:\d{4}[a-z]?|n\.d\.)(?:,\s*pp?\.\s*[\d–\-]+)?$/;
+      const partsForDetect = inner.split(';').map((p) => p.trim());
       const isApaLike =
-        /^[A-Z][A-Za-z'’\-]+(?:\s+(?:&|and)\s+[A-Z][A-Za-z'’\-]+|\s+et\s+al\.?)?,\s*(?:\d{4}[a-z]?|n\.d\.)/.test(inner) ||
-        (inner.includes(';') && /\d{4}[a-z]?/.test(inner));
+        apaPartRx.test(inner) ||
+        (partsForDetect.length > 1 && partsForDetect.every((p) => apaPartRx.test(p)));
 
       // Detect MLA parenthetical: "Smith 45" / "Smith and Doe 45–47" / "Smith et al. 12"
       const isMlaLike =
@@ -831,9 +870,13 @@ export function detectAndConvertInTextCitations(
 
       if (isApaLike && targetStyle === 'mla9') {
         const parts = inner.split(';').map((p) => p.trim());
+        let allMatched = true;
         const convertedParts = parts.map((part) => {
           const m = part.match(/^([A-Za-z'’\-&\s.]+?),\s*(?:\d{4}[a-z]?|n\.d\.)(?:,\s*pp?\.\s*([\d–\-]+))?$/i);
-          if (!m) return part;
+          if (!m) {
+            allMatched = false;
+            return part;
+          }
           const authorPart = m[1].trim().replace(/\s*&\s*/g, ' and ');
           const pages = m[2]?.replace(/-/g, '–');
           return pages ? `${authorPart} ${pages}` : authorPart;
@@ -845,8 +888,12 @@ export function detectAndConvertInTextCitations(
           original: fullOriginal,
           converted,
           sourceStyle: 'apa7',
-          status: 'converted',
-          note: converted.match(/\d/) ? undefined : 'Verify page number if quoting or referencing a specific passage.',
+          status: allMatched ? 'converted' : 'ambiguous',
+          note: !allMatched
+            ? 'Partial match — review this citation manually.'
+            : converted.match(/\d/)
+            ? undefined
+            : 'Verify page number if quoting or referencing a specific passage.',
         });
       } else if (isMlaLike && targetStyle === 'apa7') {
         const m = inner.match(/^([A-Z][A-Za-z'’\-]+(?:\s+and\s+[A-Z][A-Za-z'’\-]+|\s+et\s+al\.?)?)\s+(\d+(?:[-–]\d+)?)$/);
@@ -1079,6 +1126,7 @@ export function parseCitationsFromCsv(csvText: string): CitationRecord[] {
   const idxEditors = colIndex(['editor', 'editors']);
   const idxDoi = colIndex(['doi']);
   const idxUrl = colIndex(['url', 'link', 'weburl']);
+  const idxAccessDate = colIndex(['accessdate', 'accessed', 'dateaccessed']);
 
   if (idxTitle < 0 && idxAuthor < 0) return [];
 
@@ -1096,13 +1144,15 @@ export function parseCitationsFromCsv(csvText: string): CitationRecord[] {
     const year = yearMatch?.[0] ?? (yearRaw || 'n.d.');
     const pages = get(row, idxPages).replace(/--|-/g, '–');
     const doi = normalizeDoi(get(row, idxDoi));
-    const url = get(row, idxUrl);
+    const rawUrl = get(row, idxUrl);
+    const url = rawUrl && !/doi\.org\//i.test(rawUrl) ? rawUrl : undefined;
+    const accessDate = get(row, idxAccessDate) || undefined;
 
     results.push({
       id: createId('csv'),
       type: mapCsvSourceType(get(row, idxType)),
       sourceStyle: 'unknown',
-      rawText: `${authorRaw} (${year}). ${title}`,
+      rawText: [authorRaw, `(${year}).`, title].filter(Boolean).join(' '),
       authors: parseFlexibleAuthors(authorRaw),
       year,
       title,
@@ -1113,7 +1163,8 @@ export function parseCitationsFromCsv(csvText: string): CitationRecord[] {
       publisher: get(row, idxPublisher) || undefined,
       editors: get(row, idxEditors) || undefined,
       doi,
-      url: url || undefined,
+      url,
+      accessDate,
       confidence: title ? 'high' : 'review',
       notes: ['Imported from CSV.'],
     });
@@ -1130,7 +1181,7 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
   if (!trimmed) return [];
   const results: CitationRecord[] = [];
 
-  if (trimmed.includes('@') && trimmed.includes('{')) {
+  if (/^@\w+\s*\{/m.test(trimmed)) {
     const entries = trimmed.split(/(?=@\w+\s*\{)/).map((e) => e.trim()).filter(Boolean);
     for (const entry of entries) {
       const typeMatch = entry.match(/^@(\w+)\s*\{\s*[^,]*,/);
@@ -1148,12 +1199,15 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
 
       const year = getBibField(entry, 'year') || 'n.d.';
       const title = getBibField(entry, 'title');
+      const doi = normalizeDoi(getBibField(entry, 'doi'));
+      const rawUrl = getBibField(entry, 'url');
+      const url = rawUrl && !(doi && /doi\.org\//i.test(rawUrl)) ? rawUrl : undefined;
 
       results.push({
         id: createId('bib'),
         type,
         sourceStyle: 'unknown',
-        rawText: `${authorRaw} (${year}). ${title}`,
+        rawText: [authorRaw, `(${year}).`, title].filter(Boolean).join(' '),
         authors,
         year,
         title,
@@ -1163,8 +1217,8 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
         pages: getBibField(entry, 'pages').replace(/--/g, '–') || undefined,
         publisher: getBibField(entry, 'publisher') || getBibField(entry, 'school') || undefined,
         editors: getBibField(entry, 'editor') || undefined,
-        doi: normalizeDoi(getBibField(entry, 'doi')),
-        url: getBibField(entry, 'url') || undefined,
+        doi,
+        url,
         confidence: title ? 'high' : 'review',
         notes: ['Imported from BibTeX.'],
       });
@@ -1186,6 +1240,8 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
       let startPage = '';
       let endPage = '';
       let publisher = '';
+      let edition = '';
+      let editorsList: string[] = [];
       let doi = '';
       let url = '';
       let risType = 'JOUR';
@@ -1201,6 +1257,8 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
           const first = (given || '').split(/\s+/)[0] || '';
           authors.push({ lastName: last || v, firstName: first, middleInitial: (given || '').split(/\s+/).slice(1).join(' ') || undefined, raw: v, isInitialOnly: /^[A-Z]\.?$/.test(first) });
         }
+        if (tag === 'A2' || tag === 'ED') editorsList.push(v);
+        if (tag === 'ET') edition = v;
         if (tag === 'TI' || tag === 'T1') title = v;
         if (tag === 'JO' || tag === 'JF' || tag === 'T2') containerTitle = v;
         if (tag === 'PY' || tag === 'Y1') year = v.slice(0, 4);
@@ -1218,12 +1276,14 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
         risType === 'CHAP' ? 'chapter' :
         risType === 'RPRT' || risType === 'THES' ? 'report' :
         risType === 'ELEC' ? 'website' : 'journal';
+      const normalizedDoi = normalizeDoi(doi);
+      const cleanUrl = url && !(normalizedDoi && /doi\.org\//i.test(url)) ? url : undefined;
 
       results.push({
         id: createId('ris'),
         type,
         sourceStyle: 'unknown',
-        rawText: `${authors.map((a) => a.raw).join('; ')} (${year}). ${title}`,
+        rawText: [authors.map((a) => a.raw).join('; '), `(${year || 'n.d.'}).`, title].filter(Boolean).join(' '),
         authors,
         year: year || 'n.d.',
         title,
@@ -1232,8 +1292,10 @@ export function parseBibTexOrRis(rawInput: string): CitationRecord[] {
         issue: issue || undefined,
         pages: startPage ? (endPage ? `${startPage}–${endPage}` : startPage) : undefined,
         publisher: publisher || undefined,
-        doi: normalizeDoi(doi),
-        url: url || undefined,
+        edition: edition || undefined,
+        editors: editorsList.length > 0 ? editorsList.join('; ') : undefined,
+        doi: normalizedDoi,
+        url: cleanUrl,
         confidence: title ? 'high' : 'review',
         notes: ['Imported from RIS.'],
       });

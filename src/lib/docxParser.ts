@@ -3,6 +3,7 @@ import type {
   BlockType,
   ChangeItem,
   CitationRecord,
+  CustomStyleProfile,
   DocumentBlock,
   ImageData,
   MediaAuditItem,
@@ -247,11 +248,26 @@ async function extractImagesFromParagraph(
     const data = await file.async('uint8array');
 
     // Convert EMU to approximate CSS pixels (1 inch = 914400 EMU = 96 px)
+    // Prefer the enclosing wp:inline / wp:anchor extent so non-image shapes don't shift indices
     let widthPx = 420;
     let heightPx = 280;
-    if (extents[i]) {
-      const cx = Number.parseInt(extents[i].getAttribute('cx') || '0', 10);
-      const cy = Number.parseInt(extents[i].getAttribute('cy') || '0', 10);
+    let extentEl: Element | null = null;
+    let ancestor: Node | null = blip.parentNode;
+    while (ancestor && ancestor !== p) {
+      if (ancestor.nodeType === 1) {
+        const el = ancestor as Element;
+        if (el.localName === 'inline' || el.localName === 'anchor') {
+          const found = el.getElementsByTagNameNS(WP_NS, 'extent')[0];
+          if (found) extentEl = found;
+          break;
+        }
+      }
+      ancestor = ancestor.parentNode;
+    }
+    if (!extentEl && extents[i]) extentEl = extents[i];
+    if (extentEl) {
+      const cx = Number.parseInt(extentEl.getAttribute('cx') || '0', 10);
+      const cy = Number.parseInt(extentEl.getAttribute('cy') || '0', 10);
       if (cx > 0 && cy > 0) {
         widthPx = Math.min(540, Math.round((cx / 914400) * 96));
         heightPx = Math.round((cy / cx) * widthPx);
@@ -313,7 +329,6 @@ export function auditFiguresAndTables(
       }
 
       const formattedTitle = targetStyle === 'apa7' ? toTitleCase(titleBody) : titleBody;
-      const suggestedLabel = `Table ${tableCounter}. ${formattedTitle}`.replace(/\.$/, '') + (targetStyle === 'mla9' ? '' : '');
 
       items.push({
         id: createId('med'),
@@ -509,6 +524,15 @@ export async function parseDocxFile(file: File, targetStyle: StyleId): Promise<P
       blockType = 'referenceHeading';
       inReferencesSection = true;
       autoDetected = true;
+    } else if (
+      inReferencesSection &&
+      /^appendix(?:\s+[a-z0-9]+)?\b/i.test(plain) &&
+      wordCount <= 12 &&
+      (mappedStyle === 'heading1' || isAllBold || /^appendix(?:\s+[a-z0-9]+)?$/i.test(plain))
+    ) {
+      inReferencesSection = false;
+      blockType = 'heading1';
+      autoDetected = true;
     } else if (inReferencesSection) {
       blockType = 'referenceEntry';
       autoDetected = true;
@@ -608,10 +632,19 @@ export function buildChangeSummary(
   inTextMatches: ReturnType<typeof detectAndConvertInTextCitations>,
   mediaAudit: MediaAuditItem[],
   targetStyle: StyleId,
-  footnotesCount: number
+  footnotesCount: number,
+  customStyle?: CustomStyleProfile
 ): ChangeItem[] {
   const changes: ChangeItem[] = [];
-  const label = targetStyle === 'apa7' ? 'APA 7th' : 'MLA 9th';
+  const label = customStyle
+    ? customStyle.name || 'Custom Format'
+    : targetStyle === 'apa7'
+    ? 'APA 7th'
+    : 'MLA 9th';
+
+  const layoutAfter = customStyle
+    ? `${customStyle.marginTopIn}/${customStyle.marginBottomIn}/${customStyle.marginLeftIn}/${customStyle.marginRightIn} in margins · ${customStyle.lineSpacing}× spacing · ${customStyle.alignment === 'justify' ? 'Justified' : 'Left-aligned'} · ${customStyle.firstLineIndentIn} in indent · ${customStyle.columns}-col (${label})`
+    : `1 in margins · Double-spaced · Left-aligned · 0.5 in first-line indent (${label})`;
 
   changes.push({
     id: createId('chg'),
@@ -619,19 +652,30 @@ export function buildChangeSummary(
     severity: 'applied',
     title: 'Page margins, line spacing, and alignment normalized',
     before: 'Original Word layout',
-    after: `1 in margins · Double-spaced · Left-aligned · 0.5 in first-line indent (${label})`,
+    after: layoutAfter,
     detail: 'Applied uniformly across body paragraphs, title/header areas, block quotes, and references.',
   });
+
+  const headerAfter = customStyle
+    ? customStyle.headerStyle === 'none'
+      ? 'No running header'
+      : customStyle.headerStyle === 'page_only'
+      ? 'Dynamic page number flush right'
+      : customStyle.headerStyle === 'author_and_page'
+      ? 'Author last name and dynamic page number flush right'
+      : customStyle.headerStyle === 'custom_text'
+      ? `Custom text ("${customStyle.customHeaderText || 'Custom'}") + dynamic page number`
+      : 'Short title flush left + dynamic page number flush right'
+    : targetStyle === 'apa7'
+    ? 'Dynamic page number flush right (plus ALL CAPS short title in Professional mode)'
+    : 'Author last name and dynamic page number flush right';
 
   changes.push({
     id: createId('chg'),
     category: 'header',
     severity: 'applied',
     title: 'Running header & page numbering configured',
-    after:
-      targetStyle === 'apa7'
-        ? 'Dynamic page number flush right (plus ALL CAPS short title in Professional mode)'
-        : 'Author last name and dynamic page number flush right',
+    after: headerAfter,
     detail: 'Generated using native Microsoft Word PageNumber fields so numbering updates automatically.',
   });
 

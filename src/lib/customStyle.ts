@@ -274,9 +274,9 @@ export function parseGuidelinesText(
     matches.push({ field: 'Page Size', value: 'US Letter (8.5 × 11 in)', snippet: m[0] });
   }
 
-  // Margins (inches, cm, mm)
+  // Margins (inches, cm, mm) — supports "1 in", "1-inch", "2.54 cm", etc.
   const marginMatch = text.match(
-    /(\d+(?:\.\d+)?)\s*(in(?:ch(?:es)?)?|\"|cm|mm)\s*margins?|\bmargins?\s*(?:of|:)?\s*(?:at\s+least\s+)?(\d+(?:\.\d+)?)\s*(in(?:ch(?:es)?)?|\"|cm|mm)/i
+    /(\d+(?:\.\d+)?)[\s-]*(in(?:ch(?:es)?)?|\"|cm|mm)[\s-]*margins?|\bmargins?[\s-]*(?:of|:)?\s*(?:at\s+least\s+)?(\d+(?:\.\d+)?)[\s-]*(in(?:ch(?:es)?)?|\"|cm|mm)/i
   );
   if (marginMatch) {
     const num = Number.parseFloat(marginMatch[1] || marginMatch[3]);
@@ -357,19 +357,23 @@ export function parseGuidelinesText(
     matches.push({ field: 'Columns', value: '1 column', snippet: m[0] });
   }
 
-  // Alignment
-  if (/\bjustified\b|\bjustify\b|\bfull\s+alignment\b/i.test(text)) {
+  // Alignment (avoid false positives on "do not justify" / "not justified")
+  if (/\bleft[\s-]*align(?:ed|ment)?\b|\bragged[\s-]*right\b|\bflush[\s-]*left\b|\b(?:do\s+not|don't|not|no|avoid)\s+(?:fully\s+)?justif(?:y|ied)\b/i.test(text)) {
+    const m = text.match(/\bleft[\s-]*align(?:ed|ment)?\b|\bragged[\s-]*right\b|\bflush[\s-]*left\b|\b(?:do\s+not|don't|not|no|avoid)\s+(?:fully\s+)?justif(?:y|ied)\b/i)!;
+    next.alignment = 'left';
+    matches.push({ field: 'Alignment', value: 'Left-aligned', snippet: m[0] });
+  } else if (/\bjustified\b|\bjustify\b|\bfull\s+alignment\b/i.test(text)) {
     const m = text.match(/\bjustified\b|\bjustify\b|\bfull\s+alignment\b/i)!;
     next.alignment = 'justify';
     matches.push({ field: 'Alignment', value: 'Justified', snippet: m[0] });
-  } else if (/\bleft[\s-]*align(?:ed|ment)?\b|\bragged[\s-]*right\b|\bflush[\s-]*left\b/i.test(text)) {
-    const m = text.match(/\bleft[\s-]*align(?:ed|ment)?\b|\bragged[\s-]*right\b|\bflush[\s-]*left\b/i)!;
-    next.alignment = 'left';
-    matches.push({ field: 'Alignment', value: 'Left-aligned', snippet: m[0] });
   }
 
-  // Double-blind / anonymization
-  if (/\b(?:double[\s-]*blind|anonymi[sz](?:ed|e)|masked\s+review|omit\s+author|without\s+author\s+names?)\b/i.test(text)) {
+  // Double-blind / anonymization (guard against "not double-blind" / "non-blind")
+  if (/\b(?:not|non[\s-]|no|without)\s+(?:double[\s-]*)?(?:blind|anonymi[sz](?:ed|e)|masked)(?:\s+review)?\b/i.test(text)) {
+    const m = text.match(/\b(?:not|non[\s-]|no|without)\s+(?:double[\s-]*)?(?:blind|anonymi[sz](?:ed|e)|masked)(?:\s+review)?\b/i)!;
+    next.blindReview = false;
+    matches.push({ field: 'Review Mode', value: 'Non-blind (authors shown)', snippet: m[0] });
+  } else if (/\b(?:double[\s-]*blind|anonymi[sz](?:ed|e)|masked\s+review|omit\s+author|without\s+author\s+names?)\b/i.test(text)) {
     const m = text.match(/\b(?:double[\s-]*blind|anonymi[sz](?:ed|e)|masked\s+review|omit\s+author|without\s+author\s+names?)\b/i)!;
     next.blindReview = true;
     matches.push({ field: 'Review Mode', value: 'Double-blind (authors hidden)', snippet: m[0] });
@@ -433,10 +437,10 @@ export function parseGuidelinesText(
     }
   }
 
-  // Abstract word limit
-  const absMatch = text.match(/abstract[^.]{0,40}?(\d{2,4})\s*words?/i);
+  // Abstract word limit (use upper bound when a range like "150–250 words" is given)
+  const absMatch = text.match(/abstract[^.]{0,40}?(?:(\d{2,4})\s*[-–to]+\s*)?(\d{2,4})\s*words?/i);
   if (absMatch) {
-    const n = Number.parseInt(absMatch[1], 10);
+    const n = Number.parseInt(absMatch[2], 10);
     if (n >= 50 && n <= 1000) {
       next.maxAbstractWords = n;
       next.includeAbstract = true;
@@ -444,10 +448,10 @@ export function parseGuidelinesText(
     }
   }
 
-  // Keywords limit
-  const kwMatch = text.match(/(\d{1,2})\s*(?:-\s*\d{1,2}\s*)?keywords?/i);
+  // Keywords limit (use upper bound when a range like "3–5 keywords" is given)
+  const kwMatch = text.match(/(?:(\d{1,2})\s*[-–to]+\s*)?(\d{1,2})\s*keywords?/i);
   if (kwMatch) {
-    const n = Number.parseInt(kwMatch[1], 10);
+    const n = Number.parseInt(kwMatch[2], 10);
     if (n >= 1 && n <= 15) {
       next.maxKeywords = n;
       next.includeKeywords = true;
@@ -455,9 +459,9 @@ export function parseGuidelinesText(
     }
   }
 
-  // Total body word limit
+  // Total body word limit (supports 3-to-6 digit values with or without commas)
   const bodyWordMatch = text.match(
-    /(?:max(?:imum)?|up\s+to|no\s+more\s+than|limit(?:\s+of)?|not\s+exceed)\s*(\d{1,2},?\d{3})\s*words?/i
+    /(?:max(?:imum)?|up\s+to|no\s+more\s+than|limit(?:\s+of)?|not\s+exceed)\s*(\d{1,3}(?:,\d{3})+|\d{3,6})\s*words?/i
   );
   if (bodyWordMatch) {
     const n = Number.parseInt(bodyWordMatch[1].replace(/,/g, ''), 10);
@@ -469,8 +473,10 @@ export function parseGuidelinesText(
 
   // Reference heading override
   if (/\bworks\s+cited\b/i.test(text)) {
+    const m = text.match(/\bworks\s+cited\b/i)!;
     next.referenceHeading = 'Works Cited';
     next.referenceHeadingBold = false;
+    matches.push({ field: 'Reference Heading', value: 'Works Cited', snippet: m[0] });
   } else if (/\bbibliography\b/i.test(text)) {
     const m = text.match(/\bbibliography\b/i)!;
     next.referenceHeading = 'Bibliography';
@@ -518,18 +524,35 @@ export function saveCustomStyleLocal(profile: CustomStyleProfile): void {
   }
 }
 
+function sanitizeCustomStyle(raw: Partial<CustomStyleProfile>): CustomStyleProfile {
+  const clamp = (val: unknown, fallback: number, min: number, max: number) =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.min(max, Math.max(min, val)) : fallback;
+  const validSpacing = [1, 1.15, 1.5, 2] as const;
+  return {
+    ...DEFAULT_CUSTOM_STYLE,
+    ...raw,
+    marginTopIn: clamp(raw.marginTopIn, DEFAULT_CUSTOM_STYLE.marginTopIn, 0.4, 2.5),
+    marginBottomIn: clamp(raw.marginBottomIn, DEFAULT_CUSTOM_STYLE.marginBottomIn, 0.4, 2.5),
+    marginLeftIn: clamp(raw.marginLeftIn, DEFAULT_CUSTOM_STYLE.marginLeftIn, 0.4, 2.5),
+    marginRightIn: clamp(raw.marginRightIn, DEFAULT_CUSTOM_STYLE.marginRightIn, 0.4, 2.5),
+    fontSizePt: clamp(raw.fontSizePt, DEFAULT_CUSTOM_STYLE.fontSizePt, 9, 14),
+    firstLineIndentIn: clamp(raw.firstLineIndentIn, DEFAULT_CUSTOM_STYLE.firstLineIndentIn, 0, 1),
+    lineSpacing: validSpacing.includes(raw.lineSpacing as 1 | 1.15 | 1.5 | 2)
+      ? (raw.lineSpacing as 1 | 1.15 | 1.5 | 2)
+      : DEFAULT_CUSTOM_STYLE.lineSpacing,
+    columns: raw.columns === 2 ? 2 : 1,
+    requiredSections: Array.isArray(raw.requiredSections)
+      ? raw.requiredSections
+      : DEFAULT_CUSTOM_STYLE.requiredSections,
+  };
+}
+
 export function loadCustomStyleLocal(): CustomStyleProfile {
   try {
     const raw = localStorage.getItem(CUSTOM_STYLE_STORAGE_KEY);
     if (!raw) return DEFAULT_CUSTOM_STYLE;
     const parsed = JSON.parse(raw) as Partial<CustomStyleProfile>;
-    return {
-      ...DEFAULT_CUSTOM_STYLE,
-      ...parsed,
-      requiredSections: Array.isArray(parsed.requiredSections)
-        ? parsed.requiredSections
-        : DEFAULT_CUSTOM_STYLE.requiredSections,
-    };
+    return sanitizeCustomStyle(parsed);
   } catch {
     return DEFAULT_CUSTOM_STYLE;
   }
@@ -564,32 +587,38 @@ export function parseCustomStyleJson(raw: string): CustomStyleProfile {
   if (!data || typeof data !== 'object') {
     throw new Error('Invalid .style.json file.');
   }
-  return {
-    ...DEFAULT_CUSTOM_STYLE,
-    ...data,
-    requiredSections: Array.isArray(data.requiredSections)
-      ? data.requiredSections
-      : DEFAULT_CUSTOM_STYLE.requiredSections,
-  };
+  return sanitizeCustomStyle(data);
+}
+
+const REQUIRED_SECTION_PATTERNS: Record<RequiredSectionId, RegExp> = {
+  acknowledgments: /\backnowledg(?:e)?ments?\b/i,
+  funding: /\bfunding\b|\bgrant\s+information\b|\bfinancial\s+support\b/i,
+  conflict_of_interest: /\bconflicts?\s+of\s+interest\b|\bcompeting\s+interests?\b|\bdisclosure\s+statement\b/i,
+  ethics: /\bethic(?:s|al)\b|\birb\b|\bconsent\b/i,
+  data_availability: /\bdata\s+availability\b|\bavailability\s+of\s+data\b|\bdata\s+and\s+code\b/i,
+};
+
+export function hasRequiredSectionHeading(
+  headingText: string,
+  sectionId: RequiredSectionId
+): boolean {
+  const rx = REQUIRED_SECTION_PATTERNS[sectionId];
+  return rx ? rx.test(headingText.trim()) : false;
 }
 
 export function buildRequiredDeclarationBlocks(
   requiredSections: RequiredSectionId[],
   existingBlocks: DocumentBlock[]
 ): DocumentBlock[] {
-  const existingHeadings = new Set(
-    existingBlocks
-      .filter((b) => /^heading[1-3]$/.test(b.type))
-      .map((b) => b.runs.map((r) => r.text).join('').trim().toLowerCase())
-  );
+  const existingHeadings = existingBlocks
+    .filter((b) => /^heading[1-3]$/.test(b.type))
+    .map((b) => b.runs.map((r) => r.text).join('').trim());
 
   const additions: DocumentBlock[] = [];
   for (const id of requiredSections) {
     const meta = REQUIRED_SECTION_OPTIONS.find((opt) => opt.id === id);
     if (!meta) continue;
-    const alreadyExists = Array.from(existingHeadings).some((h) =>
-      h.includes(meta.label.toLowerCase().split(' ')[0])
-    );
+    const alreadyExists = existingHeadings.some((h) => hasRequiredSectionHeading(h, id));
     if (alreadyExists) continue;
     additions.push({
       id: createId('blk'),

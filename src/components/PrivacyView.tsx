@@ -14,8 +14,8 @@ export function PrivacyView() {
     },
     {
       icon: Eye,
-      title: 'Free Browsing, Sign-In for Actions',
-      body: 'Anyone may freely explore the home page, browse template previews, and inspect the APA 7 and MLA 9 Style Guides without logging in. Google Sign-In is only requested when you upload a file, download a .docx or report, or run an operation.',
+      title: 'Free Browsing, Sign-In for Document Actions',
+      body: 'Anyone may freely explore the home page, browse template previews, inspect the APA 7 and MLA 9 Style Guides, download the User Manual PDF, and grab the blank CSV reference template without logging in. Google Sign-In is requested for .docx uploads/downloads, loading the Format sample draft, importing citations in Format, or exporting change reports.',
     },
     {
       icon: ShieldCheck,
@@ -123,7 +123,7 @@ export function PrivacyView() {
               <li>Verified Google account email &amp; display name</li>
               <li>Server-generated timestamp of the operation</li>
               <li>Job type (e.g., upload, template download, formatted export)</li>
-              <li>Selected style profile (APA 7 or MLA 9)</li>
+              <li>Selected base style profile (APA 7, MLA 9, or Custom Format base)</li>
             </ul>
           </div>
           <div>

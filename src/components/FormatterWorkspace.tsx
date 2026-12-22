@@ -113,7 +113,8 @@ export function FormatterWorkspace({
     current: ParsedDocxResult,
     nextStyle: StyleId,
     nextBlocks = current.blocks,
-    nextCitations = current.citations
+    nextCitations = current.citations,
+    nextCustomStyle?: CustomStyleProfile
   ): ParsedDocxResult => {
     const inTextMatches = detectAndConvertInTextCitations(nextBlocks, nextCitations, nextStyle);
     const mediaAudit = auditFiguresAndTables(nextBlocks, nextStyle);
@@ -123,7 +124,8 @@ export function FormatterWorkspace({
       inTextMatches,
       mediaAudit,
       nextStyle,
-      current.footnotesCount
+      current.footnotesCount,
+      nextCustomStyle
     );
     return {
       ...current,
@@ -195,7 +197,15 @@ export function FormatterWorkspace({
       setCustomModalOpen(true);
     }
     if (parsedDoc) {
-      setParsedDoc(recomputeAnalysis(parsedDoc, effectiveStyle));
+      setParsedDoc(
+        recomputeAnalysis(
+          parsedDoc,
+          effectiveStyle,
+          parsedDoc.blocks,
+          parsedDoc.citations,
+          nextMode === 'custom' ? customStyle : undefined
+        )
+      );
     }
   };
 
@@ -204,7 +214,15 @@ export function FormatterWorkspace({
     const nextBlocks = parsedDoc.blocks.map((b) =>
       b.id === blockId ? { ...b, type: nextType } : b
     );
-    setParsedDoc(recomputeAnalysis(parsedDoc, targetStyle, nextBlocks, parsedDoc.citations));
+    setParsedDoc(
+      recomputeAnalysis(
+        parsedDoc,
+        targetStyle,
+        nextBlocks,
+        parsedDoc.citations,
+        isCustom ? customStyle : undefined
+      )
+    );
   };
 
   const handleSaveCitation = (record: CitationRecord) => {
@@ -213,7 +231,15 @@ export function FormatterWorkspace({
     const nextCitations = exists
       ? parsedDoc.citations.map((c) => (c.id === record.id ? record : c))
       : [...parsedDoc.citations, record];
-    setParsedDoc(recomputeAnalysis(parsedDoc, targetStyle, parsedDoc.blocks, nextCitations));
+    setParsedDoc(
+      recomputeAnalysis(
+        parsedDoc,
+        targetStyle,
+        parsedDoc.blocks,
+        nextCitations,
+        isCustom ? customStyle : undefined
+      )
+    );
     setEditingCitation(null);
     setIsAddingCitation(false);
   };
@@ -221,7 +247,15 @@ export function FormatterWorkspace({
   const handleDeleteCitation = (id: string) => {
     if (!parsedDoc) return;
     const nextCitations = parsedDoc.citations.filter((c) => c.id !== id);
-    setParsedDoc(recomputeAnalysis(parsedDoc, targetStyle, parsedDoc.blocks, nextCitations));
+    setParsedDoc(
+      recomputeAnalysis(
+        parsedDoc,
+        targetStyle,
+        parsedDoc.blocks,
+        nextCitations,
+        isCustom ? customStyle : undefined
+      )
+    );
   };
 
   const handleResolveAmbiguousInText = (match: InTextMatch, refId: string) => {
@@ -239,7 +273,16 @@ export function FormatterWorkspace({
           }
         : m
     );
-    setParsedDoc({ ...parsedDoc, inTextMatches: updatedMatches });
+    const updatedChanges = buildChangeSummary(
+      parsedDoc.blocks,
+      parsedDoc.citations,
+      updatedMatches,
+      parsedDoc.mediaAudit,
+      targetStyle,
+      parsedDoc.footnotesCount,
+      isCustom ? customStyle : undefined
+    );
+    setParsedDoc({ ...parsedDoc, inTextMatches: updatedMatches, changes: updatedChanges });
   };
 
   const handleToggleMediaFix = (item: MediaAuditItem) => {
@@ -811,9 +854,10 @@ export function FormatterWorkspace({
                     />
                     <select
                       aria-label="Page size"
-                      value={pageSize}
+                      value={isCustom ? customStyle.pageSize : pageSize}
+                      disabled={isCustom}
                       onChange={(e) => setPageSize(e.target.value as PageSizeId)}
-                      className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs focus:border-[var(--color-accent)] focus:outline-none"
+                      className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs disabled:opacity-60 focus:border-[var(--color-accent)] focus:outline-none"
                     >
                       {Object.entries(PAGE_SIZES).map(([key, val]) => (
                         <option key={key} value={key}>
