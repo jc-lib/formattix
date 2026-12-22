@@ -1,11 +1,12 @@
 # Formattix — Clean. Consistent. Compliant.
 
-A privacy-first, browser-side academic document studio for **APA 7th Edition** and **MLA 9th Edition**. Generate customized `.docx` templates, compose manuscripts with live preview, import BibTeX/RIS/CSV citations, and format existing Word documents—with zero server-side document storage.
+A privacy-first, browser-side academic document studio for **APA 7th Edition**, **MLA 9th Edition**, and **Custom Format (Journal / Conference)** profiles. Generate customized `.docx` templates, compose manuscripts with live preview, import BibTeX/RIS/CSV citations, and format existing Word documents—with zero server-side document storage.
 
 ## Key Features
 
-- **Templates Studio** — Choose your style (`APA 7` or `MLA 9`), publication type (Student Paper, Research Article, Thesis, Dissertation, Project Report, Book Chapter, or Conference Paper), optional sections, and optional pre-filled metadata to download a properly formatted `.docx` skeleton.
-- **Compose Studio** — Build structured manuscripts with Headings Levels 1–5, paragraphs, block quotes, tables with notes/sources, figures/images, Quick Paste shortcuts, an optional Show/Hide live preview pane, and clean `.docx` export.
+- **Templates Studio** — Choose your style (`APA 7`, `MLA 9`, or `Custom Format`), publication type (Student Paper, Research Article, Thesis, Dissertation, Project Report, Book Chapter, or Conference Paper), optional sections, and optional pre-filled metadata to download a properly formatted `.docx` skeleton.
+- **Custom Format Builder (Journal / Conference)** — Paste submission guidelines for zero-API deterministic extraction, pick built-in presets (Double-Blind Journal, 2-Column Conference, Monograph, Review Manuscript), export/import `.style.json` profiles, and configure margins, spacing, columns, alignment, line numbers, numbered headings, `[1]` numbered citations, word/keyword limits, and required declarations.
+- **Compose Studio** — Build structured manuscripts with Headings Levels 1–5, paragraphs, block quotes, tables with notes/sources, figures/images, Quick Paste shortcuts, an optional Show/Hide sticky live preview pane, and clean `.docx` export.
 - **Encrypted Local Drafts (`.formattix.json`)** — Auto-saves a working copy in browser `localStorage` and exports portable `.formattix.json` backups encrypted locally by default using Web Crypto **AES-256-GCM** + **PBKDF2-SHA256** (250,000 iterations).
 - **Format Existing `.docx` Files** — Upload a `.docx` manuscript, convert between **APA 7** and **MLA 9** using italic-aware XML parsing, inspect flagged citations, download the formatted `.docx`, and export a plain-text change report (`.txt`).
 - **Bulk Citation Import** — Upload or paste **BibTeX (`.bib`)**, **RIS (`.ris`)**, or **CSV (`.csv`)** references in both Compose and Format, complete with a downloadable CSV template.
@@ -15,7 +16,7 @@ A privacy-first, browser-side academic document studio for **APA 7th Edition** a
 
 - **Zero document storage:** Uploaded `.docx` files, composed text, images, tables, citations, and `.formattix.json` drafts stay strictly inside your browser and device.
 - **Passphrase encryption:** Draft passphrases are never transmitted or stored—forgotten passphrases cannot be recovered.
-- **Minimal audit log:** Google Sign-In is only requested for operations (uploads, downloads, imports). Only the verified email, display name, timestamp, operation type, and style profile are logged to Firestore under administrator-only read rules.
+- **Minimal audit log:** Browsing, live previews, downloading the User Manual PDF, and downloading the blank CSV reference template work without signing in. Google Sign-In is requested for `.docx` uploads/downloads, loading the Format sample draft, importing citations in Format, and exporting change reports. Only the verified email, display name, timestamp, operation type, and base style profile (`apa7`, `mla9`, or `none`) are logged to Firestore under administrator-only read rules.
 
 ## Tech Stack
 
