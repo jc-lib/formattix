@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  SlidersHorizontal,
   Table2,
   Trash2,
   Upload,
@@ -21,6 +22,7 @@ import {
 import type {
   AuthorEntry,
   CitationRecord,
+  CustomStyleProfile,
   DocumentBlock,
   FontId,
   FormattingOptions,
@@ -38,6 +40,11 @@ import {
   formatCitationToRuns,
   parseReferencesImport,
 } from '../lib/citationEngine';
+import {
+  buildRequiredDeclarationBlocks,
+  getEffectiveTargetStyle,
+  REQUIRED_SECTION_OPTIONS,
+} from '../lib/customStyle';
 import { exportDocumentToDocx } from '../lib/docxExporter';
 import { logUserActivity } from '../lib/firebase';
 import { buildTemplateBlocks, getDefaultMetadata } from '../lib/sampleDocuments';
@@ -48,13 +55,18 @@ import {
   type EncryptedDraftEnvelope,
 } from '../lib/draftCrypto';
 import { FONT_OPTIONS, PAGE_SIZES, STYLE_PROFILES } from '../lib/styleProfiles';
+import { CustomStyleQuestionnaire } from './CustomStyleQuestionnaire';
 import { PaperPreview } from './PaperPreview';
 import { CitationEditorModal } from './CitationEditorModal';
 
 const DRAFT_STORAGE_KEY = 'formattix_compose_draft_v1';
 
+type StyleMode = StyleId | 'custom';
+
 interface ComposeWorkspaceProps {
   requireAuth: (actionLabel: string, action: () => void | Promise<void>) => void;
+  customStyle: CustomStyleProfile;
+  onUpdateCustomStyle: (next: CustomStyleProfile) => void;
 }
 
 type ComposeItemKind =
@@ -101,6 +113,7 @@ interface SerializedDraft {
   version: 1;
   savedAt: string;
   targetStyle: StyleId;
+  useCustomStyle?: boolean;
   publicationType: PublicationType;
   fontId: FontId;
   pageSize: PageSizeId;
@@ -351,15 +364,25 @@ function readImageFile(file: File): Promise<ImageData> {
   });
 }
 
-export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
+export function ComposeWorkspace({
+  requireAuth,
+  customStyle,
+  onUpdateCustomStyle,
+}: ComposeWorkspaceProps) {
   const initialDraft = useMemo(() => loadDraftFromStorage(), []);
 
-  const [targetStyle, setTargetStyle] = useState<StyleId>(initialDraft?.targetStyle ?? 'apa7');
+  const [styleMode, setStyleMode] = useState<StyleMode>(
+    initialDraft?.useCustomStyle ? 'custom' : (initialDraft?.targetStyle ?? 'apa7')
+  );
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [publicationType, setPublicationType] = useState<PublicationType>(
     initialDraft?.publicationType ?? 'student'
   );
   const [fontId, setFontId] = useState<FontId>(initialDraft?.fontId ?? 'times');
   const [pageSize, setPageSize] = useState<PageSizeId>(initialDraft?.pageSize ?? 'letter');
+
+  const isCustom = styleMode === 'custom';
+  const targetStyle: StyleId = isCustom ? getEffectiveTargetStyle(customStyle) : styleMode;
   const [metadata, setMetadata] = useState<TemplateMetadata>(() => {
     if (initialDraft?.metadata) {
       const m = initialDraft.metadata;
@@ -415,7 +438,13 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
   const [refImportStatus, setRefImportStatus] = useState<string | null>(null);
 
   const pubCfg = PUBLICATION_TYPES.find((p) => p.id === publicationType) ?? PUBLICATION_TYPES[0];
-  const paperMode: PaperMode = targetStyle === 'apa7' ? pubCfg.apaMode : 'student';
+  const paperMode: PaperMode = isCustom
+    ? customStyle.separateTitlePage
+      ? 'professional'
+      : 'student'
+    : targetStyle === 'apa7'
+    ? pubCfg.apaMode
+    : 'student';
   const authors = metadata.authorsList && metadata.authorsList.length > 0
     ? metadata.authorsList
     : makeEmptyAuthors(metadata);
@@ -433,6 +462,7 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
         version: 1,
         savedAt: now,
         targetStyle,
+        useCustomStyle: isCustom,
         publicationType,
         fontId,
         pageSize,
@@ -463,7 +493,7 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
     }, 450);
 
     return () => window.clearTimeout(timer);
-  }, [targetStyle, publicationType, fontId, pageSize, metadata, items, citations]);
+  }, [targetStyle, isCustom, publicationType, fontId, pageSize, metadata, items, citations]);
 
   const activeBlocks = useMemo<DocumentBlock[]>(() => {
     const out: DocumentBlock[] = [];
@@ -583,11 +613,11 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
     () => ({
       targetStyle,
       paperMode,
-      fontId,
-      pageSize,
+      fontId: isCustom ? customStyle.fontId : fontId,
+      pageSize: isCustom ? customStyle.pageSize : pageSize,
       mlaRepeatedAuthorDash: metadata.mlaRepeatedAuthorDash,
-      includeMlaCoverPage: metadata.includeMlaCoverPage,
-      includeAbstractPage: metadata.includeAbstract,
+      includeMlaCoverPage: isCustom ? customStyle.separateTitlePage : metadata.includeMlaCoverPage,
+      includeAbstractPage: isCustom ? customStyle.includeAbstract : metadata.includeAbstract,
       applySmartQuotes: true,
       applyInTextConversion: false,
       applyCaptionFixes: false,
@@ -596,9 +626,59 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
         ...metadata,
         publicationType,
       },
+      customStyle: isCustom ? customStyle : undefined,
     }),
-    [targetStyle, paperMode, fontId, pageSize, metadata, publicationType]
+    [targetStyle, paperMode, fontId, pageSize, metadata, publicationType, isCustom, customStyle]
   );
+
+  const complianceMetrics = useMemo(() => {
+    const countWords = (txt: string) =>
+      txt
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean).length;
+    const bodyWords = items
+      .filter((it) => it.kind === 'paragraph' || it.kind === 'blockquote' || it.kind.startsWith('heading'))
+      .reduce((sum, it) => sum + countWords(it.text), 0);
+    const abstractWords = countWords(metadata.abstract || '');
+    const keywordCount = (metadata.keywords || '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean).length;
+    const missingSections = isCustom
+      ? customStyle.requiredSections.filter((id) => {
+          const meta = REQUIRED_SECTION_OPTIONS.find((opt) => opt.id === id);
+          if (!meta) return false;
+          const token = meta.label.toLowerCase().split(' ')[0];
+          return !items.some(
+            (it) =>
+              (it.kind === 'heading1' || it.kind === 'heading2' || it.kind === 'heading3') &&
+              it.text.trim().toLowerCase().includes(token)
+          );
+        })
+      : [];
+    return { bodyWords, abstractWords, keywordCount, missingSections };
+  }, [items, metadata.abstract, metadata.keywords, isCustom, customStyle.requiredSections]);
+
+  const handleInsertMissingSections = () => {
+    if (!isCustom || complianceMetrics.missingSections.length === 0) return;
+    const additions = buildRequiredDeclarationBlocks(complianceMetrics.missingSections, activeBlocks);
+    if (additions.length === 0) return;
+    const newItems: ComposeItem[] = additions.map((b) => ({
+      id: b.id,
+      kind: b.type === 'heading1' ? 'heading1' : 'paragraph',
+      text: b.runs.map((r) => r.text).join(''),
+    }));
+    setItems((prev) => [...prev, ...newItems]);
+    setDraftStatus(`Inserted ${complianceMetrics.missingSections.length} required declaration section${complianceMetrics.missingSections.length === 1 ? '' : 's'}.`);
+  };
+
+  const handleStyleModeChange = (nextMode: StyleMode) => {
+    setStyleMode(nextMode);
+    if (nextMode === 'custom') {
+      setCustomModalOpen(true);
+    }
+  };
 
   const updateMeta = <K extends keyof TemplateMetadata>(key: K, value: TemplateMetadata[K]) => {
     setMetadata((prev) => ({ ...prev, [key]: value }));
@@ -762,7 +842,7 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
       setDraftStatus('This file is not a valid Formattix draft.');
       return false;
     }
-    setTargetStyle(parsed.targetStyle ?? 'apa7');
+    setStyleMode(parsed.useCustomStyle ? 'custom' : (parsed.targetStyle ?? 'apa7'));
     setPublicationType(parsed.publicationType ?? 'student');
     setFontId(parsed.fontId ?? 'times');
     setPageSize(parsed.pageSize ?? 'letter');
@@ -807,6 +887,7 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
         version: 1,
         savedAt: now,
         targetStyle,
+        useCustomStyle: isCustom,
         publicationType,
         fontId,
         pageSize,
@@ -909,12 +990,16 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
     requireAuth(`export your formatted document (.docx)`, async () => {
       setDownloading(true);
       try {
-        const suffix =
-          targetStyle === 'apa7'
-            ? paperMode === 'professional'
-              ? 'APA7_Professional'
-              : 'APA7_Student'
-            : 'MLA9';
+        const suffix = isCustom
+          ? (customStyle.name || 'Custom')
+              .replace(/[^a-zA-Z0-9]+/g, '_')
+              .replace(/^_|_$/g, '')
+              .slice(0, 28) || 'Custom'
+          : targetStyle === 'apa7'
+          ? paperMode === 'professional'
+            ? 'APA7_Professional'
+            : 'APA7_Student'
+          : 'MLA9';
         const base = (metadata.title || 'Manuscript').replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 36);
         await exportDocumentToDocx({
           blocks: activeBlocks,
@@ -926,7 +1011,9 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
           jobType: 'download_template_docx',
           targetStyle,
           paperMode: targetStyle === 'apa7' ? paperMode : 'none',
-          detail: `Compose export (${pubCfg.label})`,
+          detail: isCustom
+            ? `Custom Compose export (${customStyle.name} · ${pubCfg.label})`
+            : `Compose export (${pubCfg.label})`,
         });
       } finally {
         setDownloading(false);
@@ -1087,12 +1174,13 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
               <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
                 Style Guideline
                 <select
-                  value={targetStyle}
-                  onChange={(e) => setTargetStyle(e.target.value as StyleId)}
+                  value={styleMode}
+                  onChange={(e) => handleStyleModeChange(e.target.value as StyleMode)}
                   className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
                 >
                   <option value="apa7">APA 7th Edition</option>
                   <option value="mla9">MLA 9th Edition</option>
+                  <option value="custom">Custom Format (Journal / Conference)</option>
                 </select>
               </label>
 
@@ -1112,13 +1200,99 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
               </label>
             </div>
 
+            {isCustom && (
+              <div className="rounded-lg border border-[var(--color-brand-teal-dark)]/40 bg-[var(--color-brand-teal-soft)]/45 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[var(--color-brand-navy)]">
+                      {customStyle.name || 'Custom Journal Format'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[var(--color-ink-muted)]">
+                      {customStyle.pageSize.toUpperCase()} · {customStyle.fontSizePt} pt · {customStyle.lineSpacing}× · {customStyle.columns}-col ·{' '}
+                      {customStyle.alignment === 'justify' ? 'Justified' : 'Left'}
+                      {customStyle.blindReview ? ' · Double-blind' : ''}
+                      {customStyle.lineNumbers ? ' · Line #' : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCustomModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-navy)] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[var(--color-brand-blue)] cursor-pointer shrink-0"
+                  >
+                    <SlidersHorizontal className="h-3 w-3 text-[#2DD4CF]" aria-hidden="true" />
+                    <span>Customize Rules</span>
+                  </button>
+                </div>
+
+                {/* Live Compliance Strip */}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[var(--color-brand-teal-dark)]/20 pt-2.5 text-[11px] tabular-nums">
+                  <span
+                    className={
+                      customStyle.maxBodyWords && complianceMetrics.bodyWords > customStyle.maxBodyWords
+                        ? 'font-semibold text-[var(--color-err)]'
+                        : 'text-[var(--color-ink-muted)]'
+                    }
+                  >
+                    Body: <strong>{complianceMetrics.bodyWords.toLocaleString()}</strong>
+                    {customStyle.maxBodyWords ? ` / ${customStyle.maxBodyWords.toLocaleString()} words` : ' words'}
+                  </span>
+                  {customStyle.includeAbstract && (
+                    <span
+                      className={
+                        customStyle.maxAbstractWords && complianceMetrics.abstractWords > customStyle.maxAbstractWords
+                          ? 'font-semibold text-[var(--color-err)]'
+                          : 'text-[var(--color-ink-muted)]'
+                      }
+                    >
+                      Abstract: <strong>{complianceMetrics.abstractWords}</strong>
+                      {customStyle.maxAbstractWords ? ` / ${customStyle.maxAbstractWords} words` : ' words'}
+                    </span>
+                  )}
+                  {customStyle.includeKeywords && (
+                    <span
+                      className={
+                        customStyle.maxKeywords && complianceMetrics.keywordCount > customStyle.maxKeywords
+                          ? 'font-semibold text-[var(--color-err)]'
+                          : 'text-[var(--color-ink-muted)]'
+                      }
+                    >
+                      Keywords: <strong>{complianceMetrics.keywordCount}</strong>
+                      {customStyle.maxKeywords ? ` / ${customStyle.maxKeywords}` : ''}
+                    </span>
+                  )}
+                </div>
+
+                {complianceMetrics.missingSections.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                    <span>
+                      Missing {complianceMetrics.missingSections.length} required declaration
+                      {complianceMetrics.missingSections.length === 1 ? '' : 's'}:{' '}
+                      <strong>
+                        {complianceMetrics.missingSections
+                          .map((id) => REQUIRED_SECTION_OPTIONS.find((o) => o.id === id)?.label ?? id)
+                          .join(', ')}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleInsertMissingSections}
+                      className="rounded bg-amber-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800 cursor-pointer shrink-0"
+                    >
+                      Insert Missing Sections
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
                 Font Family
                 <select
-                  value={fontId}
+                  value={isCustom ? customStyle.fontId : fontId}
                   onChange={(e) => setFontId(e.target.value as FontId)}
-                  className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
+                  disabled={isCustom}
+                  className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] disabled:bg-[var(--color-surface-subtle)] disabled:opacity-70 focus:border-[var(--color-accent)] focus:outline-none"
                 >
                   {FONT_OPTIONS.map((f) => (
                     <option key={f.id} value={f.id}>
@@ -1131,9 +1305,10 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
               <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
                 Page Size
                 <select
-                  value={pageSize}
+                  value={isCustom ? customStyle.pageSize : pageSize}
                   onChange={(e) => setPageSize(e.target.value as PageSizeId)}
-                  className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
+                  disabled={isCustom}
+                  className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] disabled:bg-[var(--color-surface-subtle)] disabled:opacity-70 focus:border-[var(--color-accent)] focus:outline-none"
                 >
                   {Object.entries(PAGE_SIZES).map(([key, val]) => (
                     <option key={key} value={key}>
@@ -1813,7 +1988,7 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
           <section className="lg:col-span-6">
             <div className="mb-3 flex items-center justify-between gap-2 text-xs text-[var(--color-ink-muted)]">
               <span>
-                Live Preview · {STYLE_PROFILES[targetStyle].name} · {pubCfg.label}
+                Live Preview · {isCustom ? `${customStyle.name || 'Custom'} (Custom)` : STYLE_PROFILES[targetStyle].name} · {pubCfg.label}
               </span>
               <div className="flex items-center gap-3">
                 <span className="tabular-nums">
@@ -2018,6 +2193,15 @@ export function ComposeWorkspace({ requireAuth }: ComposeWorkspaceProps) {
             </div>
           </form>
         </div>
+      )}
+
+      {customModalOpen && (
+        <CustomStyleQuestionnaire
+          mode="modal"
+          profile={customStyle}
+          onChange={onUpdateCustomStyle}
+          onClose={() => setCustomModalOpen(false)}
+        />
       )}
     </div>
   );

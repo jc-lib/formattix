@@ -62,14 +62,19 @@ export function PaperPreview({
   mediaAudit = [],
   options,
 }: PaperPreviewProps) {
-  const font = getFontOption(options.fontId);
+  const custom = options.customStyle;
+  const font = getFontOption(custom ? custom.fontId : options.fontId);
   const profile = STYLE_PROFILES[options.targetStyle];
   const meta = options.metadata;
-  const isApa = options.targetStyle === 'apa7';
+  const isApa = custom ? custom.citationSystem !== 'mla9' : options.targetStyle === 'apa7';
   const isApaPro = isApa && options.paperMode === 'professional';
-  const showSeparateTitlePage = isApa || options.includeMlaCoverPage;
+  const isBlind = Boolean(custom?.blindReview);
+  const isNumberedRefs = custom?.citationSystem === 'numbered';
+  const showSeparateTitlePage = custom
+    ? custom.separateTitlePage
+    : isApa || options.includeMlaCoverPage;
 
-  const authorLastName = extractPrimaryLastName(meta.author || 'Author');
+  const authorLastName = isBlind ? 'Anonymous' : extractPrimaryLastName(meta.author || 'Author');
   const shortTitle = formatShortTitle(meta.runningHead || meta.title || 'SHORTENED TITLE', 50);
   const docTitle =
     meta.title.trim() ||
@@ -79,7 +84,8 @@ export function PaperPreview({
   const existingAbstract = blocks.find((b) => b.type === 'abstractBody');
   const abstractText =
     meta.abstract.trim() || existingAbstract?.runs.map((r) => r.text).join('').trim() || '';
-  const showAbstractPage = isApa && options.includeAbstractPage && Boolean(abstractText);
+  const showAbstractPage =
+    (custom ? custom.includeAbstract : isApa && options.includeAbstractPage) && Boolean(abstractText);
 
   const transformRuns = (runs: TextRun[], blockId: string): { runs: TextRun[]; changed: boolean } => {
     let changed = false;
@@ -126,28 +132,49 @@ export function PaperPreview({
   const bodyBlocks = appendixStartIdx >= 0 ? allFlowBlocks.slice(0, appendixStartIdx) : allFlowBlocks;
   const appendixBlocks = appendixStartIdx >= 0 ? allFlowBlocks.slice(appendixStartIdx) : [];
 
-  const sortedCitations = sortCitations(citations, options.targetStyle);
+  const sortedCitations = isNumberedRefs
+    ? [...citations]
+    : sortCitations(citations, options.targetStyle);
+  const effectiveFontPt = custom ? custom.fontSizePt : font.defaultSizePt;
+  const effectiveLineHeight = custom ? custom.lineSpacing : 2;
   const pageStyle: React.CSSProperties = {
     fontFamily: font.cssFamily,
-    fontSize: `${Math.min(13, font.defaultSizePt * 1.02)}px`,
-    lineHeight: 2,
-    aspectRatio: options.pageSize === 'a4' ? '210 / 297' : '8.5 / 11',
+    fontSize: `${Math.min(13.5, effectiveFontPt * 1.02)}px`,
+    lineHeight: effectiveLineHeight,
+    aspectRatio: (custom ? custom.pageSize : options.pageSize) === 'a4' ? '210 / 297' : '8.5 / 11',
   };
 
-  const renderHeader = (pageNumber: number) => (
-    <div
-      className={`mb-6 flex items-center text-[11px] text-neutral-800 ${
-        isApaPro ? 'justify-between' : 'justify-end'
-      }`}
-      style={{ fontFamily: font.cssFamily }}
-    >
-      {isApaPro && <span className="tracking-wide">{shortTitle}</span>}
-      <span className="tabular-nums">
-        {!isApa ? `${authorLastName} ` : ''}
-        {pageNumber}
-      </span>
-    </div>
-  );
+  const effectiveHeaderStyle = custom
+    ? custom.headerStyle
+    : isApaPro
+    ? 'short_title_and_page'
+    : !isApa
+    ? 'author_and_page'
+    : 'page_only';
+
+  const renderHeader = (pageNumber: number) => {
+    if (effectiveHeaderStyle === 'none') return null;
+    const leftText =
+      effectiveHeaderStyle === 'short_title_and_page'
+        ? shortTitle
+        : effectiveHeaderStyle === 'custom_text'
+        ? custom?.customHeaderText.trim() || ''
+        : '';
+    return (
+      <div
+        className={`mb-6 flex items-center text-[11px] text-neutral-800 ${
+          leftText ? 'justify-between' : 'justify-end'
+        }`}
+        style={{ fontFamily: font.cssFamily }}
+      >
+        {leftText && <span className="tracking-wide truncate pr-4">{leftText}</span>}
+        <span className="tabular-nums">
+          {effectiveHeaderStyle === 'author_and_page' && !isBlind ? `${authorLastName} ` : ''}
+          {pageNumber}
+        </span>
+      </div>
+    );
+  };
 
   let nextPageNum = 1;
   const titlePageNumber = showSeparateTitlePage ? nextPageNum++ : null;
@@ -170,7 +197,11 @@ export function PaperPreview({
               {toTitleCase(docTitle, options.targetStyle)}
             </p>
             <div className="mt-8 space-y-0">
-              {meta.authorsList && meta.authorsList.length > 0 ? (
+              {isBlind ? (
+                <p className="italic text-neutral-700">
+                  [Author Name(s), Affiliation(s), and ORCID Omitted for Double-Blind Review]
+                </p>
+              ) : meta.authorsList && meta.authorsList.length > 0 ? (
                 (() => {
                   const clean = meta.authorsList.filter((a) => a.name.trim() || a.affiliation.trim());
                   const uniqueAffs = Array.from(
@@ -277,8 +308,8 @@ export function PaperPreview({
         className="paper-sheet mx-auto flex w-full max-w-[680px] flex-col bg-white px-12 py-10 text-black sm:px-14 sm:py-12"
         style={{
           fontFamily: font.cssFamily,
-          fontSize: `${Math.min(13, font.defaultSizePt * 1.02)}px`,
-          lineHeight: 2,
+          fontSize: `${Math.min(13.5, effectiveFontPt * 1.02)}px`,
+          lineHeight: effectiveLineHeight,
           minHeight: '780px',
         }}
       >
@@ -311,8 +342,16 @@ export function PaperPreview({
           <p className="text-center font-bold">{toTitleCase(docTitle, 'apa7')}</p>
         )}
 
-        <div className="flex-1 text-left">
-          {bodyBlocks.map((block, idx) => {
+        <div
+          className={`flex-1 ${custom?.alignment === 'justify' ? 'text-justify' : 'text-left'} ${
+            custom?.columns === 2 ? 'sm:columns-2 sm:gap-6' : ''
+          }`}
+        >
+          {(() => {
+            let h1Count = 0;
+            let h2Count = 0;
+            let h3Count = 0;
+            return bodyBlocks.map((block, idx) => {
             if (isApa && (block.type === 'heading4' || block.type === 'heading5')) {
               const hText = toTitleCase(block.runs.map((r) => r.text).join('').trim().replace(/\.?$/, '. '), 'apa7');
               const next = bodyBlocks[idx + 1];
@@ -338,34 +377,60 @@ export function PaperPreview({
             }
 
             if (block.type === 'heading1') {
+              const raw = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+              const isApp = /^Appendix\b/i.test(raw);
+              if (!isApp && custom?.numberedHeadings && !/^\d+\./.test(raw)) {
+                h1Count += 1;
+                h2Count = 0;
+                h3Count = 0;
+              }
+              const prefix =
+                !isApp && custom?.numberedHeadings && !/^\d+\./.test(raw) ? `${h1Count}. ` : '';
               return (
                 <p
                   key={block.id}
-                  className={`font-bold ${isApa ? 'text-center' : 'text-left'}`}
+                  className={`font-bold ${isApa && !custom?.numberedHeadings ? 'text-center' : 'text-left'}`}
                 >
-                  {toTitleCase(block.runs.map((r) => r.text).join(''), options.targetStyle)}
+                  {prefix}{raw}
                 </p>
               );
             }
 
             if (block.type === 'heading2') {
+              const raw = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+              if (custom?.numberedHeadings && !/^\d+\.\d+/.test(raw)) {
+                h2Count += 1;
+                h3Count = 0;
+              }
+              const prefix =
+                custom?.numberedHeadings && !/^\d+\.\d+/.test(raw)
+                  ? `${Math.max(1, h1Count)}.${h2Count} `
+                  : '';
               return (
                 <p
                   key={block.id}
                   className={isApa ? 'text-left font-bold' : 'text-left italic'}
                 >
-                  {toTitleCase(block.runs.map((r) => r.text).join(''), options.targetStyle)}
+                  {prefix}{raw}
                 </p>
               );
             }
 
             if (block.type === 'heading3') {
+              const raw = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+              if (custom?.numberedHeadings && !/^\d+\.\d+\.\d+/.test(raw)) {
+                h3Count += 1;
+              }
+              const prefix =
+                custom?.numberedHeadings && !/^\d+\.\d+\.\d+/.test(raw)
+                  ? `${Math.max(1, h1Count)}.${Math.max(1, h2Count)}.${h3Count} `
+                  : '';
               return (
                 <p
                   key={block.id}
-                  className={isApa ? 'text-left font-bold italic' : 'text-center font-bold'}
+                  className={isApa || custom?.numberedHeadings ? 'text-left font-bold italic' : 'text-center font-bold'}
                 >
-                  {toTitleCase(block.runs.map((r) => r.text).join(''), options.targetStyle)}
+                  {prefix}{raw}
                 </p>
               );
             }
@@ -507,19 +572,25 @@ export function PaperPreview({
             const plain = transformed.runs.map((r) => r.text).join('').trim();
             const isNoteOrSource = /^(?:Note\.|Source:)/i.test(plain);
             const isCenteredPlaceholder = /^\[Insert your .*\]$/i.test(plain);
+            const indentCls =
+              isCenteredPlaceholder
+                ? 'text-center'
+                : isNoteOrSource || (custom && custom.firstLineIndentIn <= 0)
+                ? ''
+                : custom && custom.firstLineIndentIn < 0.35
+                ? 'indent-4'
+                : 'indent-8';
             return (
-              <p
-                key={block.id}
-                className={isCenteredPlaceholder ? 'text-center' : isNoteOrSource ? '' : 'indent-8'}
-              >
+              <p key={block.id} className={indentCls}>
                 {renderRuns(transformed.runs, options.highlightChangesInPreview && transformed.changed)}
               </p>
             );
-          })}
+          });
+          })()}
         </div>
 
         <div className="mt-6 text-center font-sans text-[11px] text-neutral-400">
-          Manuscript Body · {font.docxName} {font.defaultSizePt} pt · Double-spaced
+          Manuscript Body · {custom ? `${custom.name} · ` : ''}{font.docxName} {effectiveFontPt} pt · {effectiveLineHeight === 2 ? 'Double-spaced' : `${effectiveLineHeight}× spacing`}{custom?.columns === 2 ? ' · 2 columns' : ''}{custom?.lineNumbers ? ' · Line numbers in .docx' : ''}
         </div>
       </article>
 
@@ -535,18 +606,21 @@ export function PaperPreview({
           }}
         >
           {renderHeader(refPageNumber)}
-          <p className={`text-center ${profile.referenceTitleBold ? 'font-bold' : ''}`}>
-            {sortedCitations.length === 1
+          <p className={`text-center ${(custom ? custom.referenceHeadingBold : profile.referenceTitleBold) ? 'font-bold' : ''}`}>
+            {custom?.referenceHeading.trim()
+              ? custom.referenceHeading.trim()
+              : sortedCitations.length === 1
               ? profile.referenceTitleSingular
               : profile.referenceTitlePlural}
           </p>
           <div className="flex-1">
             {(() => {
               let prevGroupKey = '';
-              return sortedCitations.map((cite) => {
+              return sortedCitations.map((cite, cIdx) => {
                 const groupKey = getAuthorGroupKey(cite);
                 const isRepeatedMla =
                   !isApa &&
+                  !isNumberedRefs &&
                   options.mlaRepeatedAuthorDash &&
                   Boolean(groupKey) &&
                   groupKey === prevGroupKey;
@@ -554,6 +628,9 @@ export function PaperPreview({
                 const { runs } = formatCitationToRuns(cite, options.targetStyle, {
                   isRepeatedAuthorMla: isRepeatedMla,
                 });
+                const finalRuns: TextRun[] = isNumberedRefs
+                  ? [{ text: `[${cIdx + 1}] ` }, ...runs]
+                  : runs;
                 const needsAttention =
                   cite.confidence !== 'high' && options.highlightChangesInPreview;
                 return (
@@ -563,14 +640,14 @@ export function PaperPreview({
                       needsAttention ? 'bg-amber-50/90 rounded-xs px-1 -mx-1' : ''
                     }`}
                   >
-                    {renderRuns(runs)}
+                    {renderRuns(finalRuns)}
                   </p>
                 );
               });
             })()}
           </div>
           <div className="mt-6 text-center font-sans text-[11px] text-neutral-400">
-            {sortedCitations.length === 1 ? profile.referenceTitleSingular : profile.referenceTitlePlural} · Alphabetical · 0.5 in hanging indent
+            {custom?.referenceHeading.trim() || (sortedCitations.length === 1 ? profile.referenceTitleSingular : profile.referenceTitlePlural)} · {isNumberedRefs ? 'Numbered [1]' : 'Alphabetical'} · Hanging indent
           </div>
         </article>
       )}

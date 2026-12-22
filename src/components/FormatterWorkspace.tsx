@@ -10,12 +10,14 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  SlidersHorizontal,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type {
   BlockType,
   CitationRecord,
+  CustomStyleProfile,
   FontId,
   FormattingOptions,
   InTextMatch,
@@ -33,16 +35,22 @@ import {
   parseReferencesImport,
   runsToPlainText,
 } from '../lib/citationEngine';
+import { getEffectiveTargetStyle } from '../lib/customStyle';
 import { exportChangeReport, exportDocumentToDocx } from '../lib/docxExporter';
 import { logUserActivity } from '../lib/firebase';
 import { auditFiguresAndTables, buildChangeSummary, parseDocxFile } from '../lib/docxParser';
 import { createSampleUploadResult, getDefaultMetadata } from '../lib/sampleDocuments';
 import { FONT_OPTIONS, PAGE_SIZES, STYLE_PROFILES } from '../lib/styleProfiles';
 import { CitationEditorModal } from './CitationEditorModal';
+import { CustomStyleQuestionnaire } from './CustomStyleQuestionnaire';
 import { PaperPreview } from './PaperPreview';
+
+type StyleMode = StyleId | 'custom';
 
 interface FormatterWorkspaceProps {
   requireAuth: (actionLabel: string, action: () => void | Promise<void>) => void;
+  customStyle: CustomStyleProfile;
+  onUpdateCustomStyle: (next: CustomStyleProfile) => void;
 }
 
 type ReviewTab = 'structure' | 'citations' | 'media' | 'report';
@@ -65,12 +73,20 @@ const BLOCK_TYPE_OPTIONS: { value: BlockType; label: string }[] = [
   { value: 'referenceEntry', label: 'Reference Entry' },
 ];
 
-export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
+export function FormatterWorkspace({
+  requireAuth,
+  customStyle,
+  onUpdateCustomStyle,
+}: FormatterWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [targetStyle, setTargetStyle] = useState<StyleId>('mla9');
+  const [styleMode, setStyleMode] = useState<StyleMode>('mla9');
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [paperMode, setPaperMode] = useState<PaperMode>('student');
   const [fontId, setFontId] = useState<FontId>('times');
   const [pageSize, setPageSize] = useState<PageSizeId>('letter');
+
+  const isCustom = styleMode === 'custom';
+  const targetStyle: StyleId = isCustom ? getEffectiveTargetStyle(customStyle) : styleMode;
   const [applySmartQuotes, setApplySmartQuotes] = useState(true);
   const [applyInTextConversion, setApplyInTextConversion] = useState(true);
   const [applyCaptionFixes, setApplyCaptionFixes] = useState(true);
@@ -171,10 +187,15 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
     });
   };
 
-  const handleTargetStyleChange = (nextStyle: StyleId) => {
-    setTargetStyle(nextStyle);
+  const handleTargetStyleChange = (nextMode: StyleMode) => {
+    setStyleMode(nextMode);
+    const effectiveStyle: StyleId =
+      nextMode === 'custom' ? getEffectiveTargetStyle(customStyle) : nextMode;
+    if (nextMode === 'custom') {
+      setCustomModalOpen(true);
+    }
     if (parsedDoc) {
-      setParsedDoc(recomputeAnalysis(parsedDoc, nextStyle));
+      setParsedDoc(recomputeAnalysis(parsedDoc, effectiveStyle));
     }
   };
 
@@ -271,17 +292,18 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
   const options: FormattingOptions = useMemo(
     () => ({
       targetStyle,
-      paperMode,
-      fontId,
-      pageSize,
+      paperMode: isCustom ? (customStyle.separateTitlePage ? 'professional' : 'student') : paperMode,
+      fontId: isCustom ? customStyle.fontId : fontId,
+      pageSize: isCustom ? customStyle.pageSize : pageSize,
       mlaRepeatedAuthorDash,
-      includeMlaCoverPage,
-      includeAbstractPage,
+      includeMlaCoverPage: isCustom ? customStyle.separateTitlePage : includeMlaCoverPage,
+      includeAbstractPage: isCustom ? customStyle.includeAbstract : includeAbstractPage,
       applySmartQuotes,
       applyInTextConversion,
       applyCaptionFixes,
       highlightChangesInPreview,
       metadata,
+      customStyle: isCustom ? customStyle : undefined,
     }),
     [
       targetStyle,
@@ -296,14 +318,26 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
       applyCaptionFixes,
       highlightChangesInPreview,
       metadata,
+      isCustom,
+      customStyle,
     ]
   );
 
   const handleDownloadFormatted = () => {
     if (!parsedDoc) return;
-    requireAuth(`download the formatted ${targetStyle.toUpperCase()} .docx file`, async () => {
+    const styleLabel = isCustom
+      ? `${customStyle.name || 'Custom'} (Custom)`
+      : targetStyle.toUpperCase();
+    requireAuth(`download the formatted ${styleLabel} .docx file`, async () => {
       const base = parsedDoc.fileName.replace(/\.docx$/i, '');
-      const suffix = targetStyle === 'apa7' ? 'APA7' : 'MLA9';
+      const suffix = isCustom
+        ? (customStyle.name || 'Custom')
+            .replace(/[^a-zA-Z0-9]+/g, '_')
+            .replace(/^_|_$/g, '')
+            .slice(0, 28) || 'Custom'
+        : targetStyle === 'apa7'
+        ? 'APA7'
+        : 'MLA9';
       await exportDocumentToDocx({
         blocks: parsedDoc.blocks,
         citations: parsedDoc.citations,
@@ -316,7 +350,9 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
         jobType: 'download_formatted_docx',
         targetStyle,
         paperMode: targetStyle === 'apa7' ? paperMode : 'none',
-        detail: `Exported formatted ${suffix} .docx`,
+        detail: isCustom
+          ? `Exported Custom formatted .docx (${customStyle.name})`
+          : `Exported formatted ${suffix} .docx`,
       });
     });
   };
@@ -326,7 +362,9 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
     requireAuth('download the formatting & compliance report', () => {
       exportChangeReport({
         sourceFileName: parsedDoc.fileName,
-        targetStyleLabel: STYLE_PROFILES[targetStyle].name,
+        targetStyleLabel: isCustom
+          ? `${customStyle.name || 'Custom Format'} (Custom — ${customStyle.pageSize.toUpperCase()}, ${customStyle.fontSizePt} pt, ${customStyle.lineSpacing}x, ${customStyle.columns}-col)`
+          : STYLE_PROFILES[targetStyle].name,
         changes: parsedDoc.changes,
         citations: parsedDoc.citations,
         inTextMatches: parsedDoc.inTextMatches,
@@ -336,7 +374,9 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
         jobType: 'download_change_report',
         targetStyle,
         paperMode: targetStyle === 'apa7' ? paperMode : 'none',
-        detail: 'Exported plain-text change report',
+        detail: isCustom
+          ? `Exported Custom change report (${customStyle.name})`
+          : 'Exported plain-text change report',
       });
     });
   };
@@ -355,44 +395,64 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
         </div>
 
         {/* Target Style Bar */}
-        <div className="mb-6 grid grid-cols-1 gap-4 rounded-xl border border-[var(--color-line)] bg-white p-5 sm:grid-cols-3">
-          <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
-            Target Style Manual
-            <select
-              value={targetStyle}
-              onChange={(e) => setTargetStyle(e.target.value as StyleId)}
-              className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
-            >
-              <option value="apa7">APA 7th Edition</option>
-              <option value="mla9">MLA 9th Edition</option>
-            </select>
-          </label>
-          <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
-            Paper Profile
-            <select
-              value={paperMode}
-              onChange={(e) => setPaperMode(e.target.value as PaperMode)}
-              disabled={targetStyle !== 'apa7'}
-              className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] disabled:opacity-50 focus:border-[var(--color-accent)] focus:outline-none"
-            >
-              <option value="student">Student Paper</option>
-              <option value="professional">Professional Manuscript</option>
-            </select>
-          </label>
-          <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
-            Font Family
-            <select
-              value={fontId}
-              onChange={(e) => setFontId(e.target.value as FontId)}
-              className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
-            >
-              {FONT_OPTIONS.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.label}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="mb-6 space-y-3 rounded-xl border border-[var(--color-line)] bg-white p-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+              Target Style Manual
+              <select
+                value={styleMode}
+                onChange={(e) => handleTargetStyleChange(e.target.value as StyleMode)}
+                className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
+              >
+                <option value="apa7">APA 7th Edition</option>
+                <option value="mla9">MLA 9th Edition</option>
+                <option value="custom">Custom Format (Journal / Conference)</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+              Paper Profile
+              <select
+                value={paperMode}
+                onChange={(e) => setPaperMode(e.target.value as PaperMode)}
+                disabled={isCustom || targetStyle !== 'apa7'}
+                className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] disabled:opacity-50 focus:border-[var(--color-accent)] focus:outline-none"
+              >
+                <option value="student">Student Paper</option>
+                <option value="professional">Professional Manuscript</option>
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-[var(--color-ink-muted)]">
+              Font Family
+              <select
+                value={isCustom ? customStyle.fontId : fontId}
+                onChange={(e) => setFontId(e.target.value as FontId)}
+                disabled={isCustom}
+                className="mt-1 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-2 text-sm text-[var(--color-ink)] disabled:opacity-60 focus:border-[var(--color-accent)] focus:outline-none"
+              >
+                {FONT_OPTIONS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {isCustom && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-brand-teal-dark)]/40 bg-[var(--color-brand-teal-soft)]/50 px-3.5 py-2.5 text-xs">
+              <span className="text-[var(--color-brand-navy)]">
+                <strong>{customStyle.name || 'Custom Journal Format'}</strong> · {customStyle.pageSize.toUpperCase()} · {customStyle.fontSizePt} pt · {customStyle.lineSpacing}× · {customStyle.columns}-col
+                {customStyle.blindReview ? ' · Double-blind' : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCustomModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-navy)] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[var(--color-brand-blue)] cursor-pointer shrink-0"
+              >
+                <SlidersHorizontal className="h-3 w-3 text-[#2DD4CF]" aria-hidden="true" />
+                <span>Edit Custom Rules</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Strict .docx Dropzone */}
@@ -480,6 +540,15 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
             </p>
           </div>
         </div>
+
+        {customModalOpen && (
+          <CustomStyleQuestionnaire
+            mode="modal"
+            profile={customStyle}
+            onChange={onUpdateCustomStyle}
+            onClose={() => setCustomModalOpen(false)}
+          />
+        )}
       </div>
     );
   }
@@ -515,31 +584,44 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
         <div className="flex flex-wrap items-center gap-2.5">
           <select
             aria-label="Target style manual"
-            value={targetStyle}
-            onChange={(e) => handleTargetStyleChange(e.target.value as StyleId)}
+            value={styleMode}
+            onChange={(e) => handleTargetStyleChange(e.target.value as StyleMode)}
             className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
           >
             <option value="apa7">Convert to APA 7</option>
             <option value="mla9">Convert to MLA 9</option>
+            <option value="custom">Custom Format (Journal / Conference)</option>
           </select>
 
-          {targetStyle === 'apa7' && (
-            <select
-              aria-label="APA paper mode"
-              value={paperMode}
-              onChange={(e) => setPaperMode(e.target.value as PaperMode)}
-              className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
+          {isCustom ? (
+            <button
+              type="button"
+              onClick={() => setCustomModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-brand-teal-dark)]/40 bg-[var(--color-brand-teal-soft)]/70 px-3 py-1.5 text-xs font-semibold text-[var(--color-brand-navy)] hover:border-[var(--color-brand-teal-dark)] whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <option value="student">Student Paper</option>
-              <option value="professional">Professional</option>
-            </select>
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--color-brand-teal-dark)]" aria-hidden="true" />
+              <span>Edit Custom Rules</span>
+            </button>
+          ) : (
+            targetStyle === 'apa7' && (
+              <select
+                aria-label="APA paper mode"
+                value={paperMode}
+                onChange={(e) => setPaperMode(e.target.value as PaperMode)}
+                className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
+              >
+                <option value="student">Student Paper</option>
+                <option value="professional">Professional</option>
+              </select>
+            )
           )}
 
           <select
             aria-label="Font family"
-            value={fontId}
+            value={isCustom ? customStyle.fontId : fontId}
             onChange={(e) => setFontId(e.target.value as FontId)}
-            className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] focus:border-[var(--color-accent)] focus:outline-none"
+            disabled={isCustom}
+            className="rounded-lg border border-[var(--color-line-strong)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] disabled:opacity-60 focus:border-[var(--color-accent)] focus:outline-none"
           >
             {FONT_OPTIONS.map((f) => (
               <option key={f.id} value={f.id}>
@@ -1116,7 +1198,7 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
         <section className="lg:col-span-6">
           <div className="mb-3 flex items-center justify-between text-xs text-[var(--color-ink-muted)]">
             <span>
-              Live Output Preview · {STYLE_PROFILES[targetStyle].name}
+              Live Output Preview · {isCustom ? `${customStyle.name || 'Custom'} (Custom)` : STYLE_PROFILES[targetStyle].name}
             </span>
             <span>
               {highlightChangesInPreview ? 'Amber highlights mark edited spans' : 'Clean preview'}
@@ -1142,6 +1224,15 @@ export function FormatterWorkspace({ requireAuth }: FormatterWorkspaceProps) {
             setEditingCitation(null);
             setIsAddingCitation(false);
           }}
+        />
+      )}
+
+      {customModalOpen && (
+        <CustomStyleQuestionnaire
+          mode="modal"
+          profile={customStyle}
+          onChange={onUpdateCustomStyle}
+          onClose={() => setCustomModalOpen(false)}
         />
       )}
     </div>

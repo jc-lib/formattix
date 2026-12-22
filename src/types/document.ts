@@ -197,6 +197,51 @@ export interface TemplateMetadata {
   includeSampleContent: boolean;
 }
 
+export type CustomCitationSystem = 'apa7' | 'mla9' | 'numbered';
+export type CustomHeaderStyle =
+  | 'none'
+  | 'page_only'
+  | 'short_title_and_page'
+  | 'author_and_page'
+  | 'custom_text';
+export type RequiredSectionId =
+  | 'funding'
+  | 'conflict_of_interest'
+  | 'ethics'
+  | 'data_availability'
+  | 'acknowledgments';
+
+export interface CustomStyleProfile {
+  name: string;
+  pageSize: PageSizeId;
+  marginTopIn: number;
+  marginBottomIn: number;
+  marginLeftIn: number;
+  marginRightIn: number;
+  fontId: FontId;
+  fontSizePt: number;
+  lineSpacing: 1 | 1.15 | 1.5 | 2;
+  columns: 1 | 2;
+  alignment: 'left' | 'justify';
+  firstLineIndentIn: number;
+  separateTitlePage: boolean;
+  blindReview: boolean;
+  headerStyle: CustomHeaderStyle;
+  customHeaderText: string;
+  lineNumbers: boolean;
+  numberedHeadings: boolean;
+  citationSystem: CustomCitationSystem;
+  referenceHeading: string;
+  referenceHeadingBold: boolean;
+  includeAbstract: boolean;
+  includeKeywords: boolean;
+  maxBodyWords?: number;
+  maxAbstractWords?: number;
+  maxKeywords?: number;
+  requiredSections: RequiredSectionId[];
+  sourceNotes?: string;
+}
+
 export interface FormattingOptions {
   targetStyle: StyleId;
   paperMode: PaperMode;
@@ -210,6 +255,8 @@ export interface FormattingOptions {
   applyCaptionFixes: boolean;
   highlightChangesInPreview: boolean;
   metadata: TemplateMetadata;
+  /** Optional custom journal/conference override profile (zero-API) */
+  customStyle?: CustomStyleProfile;
 }
 
 export interface ParsedDocxResult {

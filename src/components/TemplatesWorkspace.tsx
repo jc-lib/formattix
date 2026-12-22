@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, Download } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Download, SlidersHorizontal } from 'lucide-react';
 import type {
+  CustomStyleProfile,
   FormattingOptions,
   PaperMode,
   PublicationType,
@@ -8,6 +9,10 @@ import type {
   TemplateMetadata,
 } from '../types/document';
 import { formatShortTitle } from '../lib/caseUtils';
+import {
+  buildRequiredDeclarationBlocks,
+  getEffectiveTargetStyle,
+} from '../lib/customStyle';
 import { exportDocumentToDocx } from '../lib/docxExporter';
 import { logUserActivity } from '../lib/firebase';
 import { STYLE_PROFILES } from '../lib/styleProfiles';
@@ -17,11 +22,16 @@ import {
   getDefaultSectionFlags,
   type TemplateSectionFlags,
 } from '../lib/templateBuilder';
+import { CustomStyleQuestionnaire } from './CustomStyleQuestionnaire';
 import { PaperPreview } from './PaperPreview';
+
+type StyleMode = StyleId | 'custom';
 
 interface TemplatesWorkspaceProps {
   requireAuth: (actionLabel: string, action: () => void | Promise<void>) => void;
   onOpenCompose?: () => void;
+  customStyle: CustomStyleProfile;
+  onUpdateCustomStyle: (next: CustomStyleProfile) => void;
 }
 
 interface PublicationOption {
@@ -79,8 +89,11 @@ const PUBLICATION_OPTIONS: PublicationOption[] = [
 export function TemplatesWorkspace({
   requireAuth,
   onOpenCompose,
+  customStyle,
+  onUpdateCustomStyle,
 }: TemplatesWorkspaceProps) {
-  const [targetStyle, setTargetStyle] = useState<StyleId>('apa7');
+  const [styleMode, setStyleMode] = useState<StyleMode>('apa7');
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [publicationType, setPublicationType] = useState<PublicationType>('student');
   const [sections, setSections] = useState<TemplateSectionFlags>(() =>
     getDefaultSectionFlags('apa7', 'student')
@@ -89,16 +102,31 @@ export function TemplatesWorkspace({
   const [overrides, setOverrides] = useState<Partial<TemplateMetadata>>({});
   const [downloading, setDownloading] = useState(false);
 
+  const isCustom = styleMode === 'custom';
+  const targetStyle: StyleId = isCustom ? getEffectiveTargetStyle(customStyle) : styleMode;
+
   const selectedPub =
     PUBLICATION_OPTIONS.find((p) => p.id === publicationType) ?? PUBLICATION_OPTIONS[0];
-  const paperMode: PaperMode = targetStyle === 'apa7' ? selectedPub.apaMode : 'student';
+  const paperMode: PaperMode = isCustom
+    ? customStyle.separateTitlePage
+      ? 'professional'
+      : 'student'
+    : targetStyle === 'apa7'
+    ? selectedPub.apaMode
+    : 'student';
   const isApa = targetStyle === 'apa7';
   const isApaPro = isApa && paperMode === 'professional';
   const isThesis = publicationType === 'thesis' || publicationType === 'dissertation';
 
-  const handleStyleChange = (nextStyle: StyleId) => {
-    setTargetStyle(nextStyle);
-    setSections(getDefaultSectionFlags(nextStyle, publicationType));
+  const handleStyleChange = (nextMode: StyleMode) => {
+    setStyleMode(nextMode);
+    if (nextMode === 'custom') {
+      const effective = getEffectiveTargetStyle(customStyle);
+      setSections(getDefaultSectionFlags(effective, publicationType));
+      setCustomModalOpen(true);
+    } else {
+      setSections(getDefaultSectionFlags(nextMode, publicationType));
+    }
   };
 
   const handlePubTypeChange = (nextType: PublicationType) => {
@@ -119,27 +147,40 @@ export function TemplatesWorkspace({
     [targetStyle, publicationType, paperMode, sections, overrides]
   );
 
-  const built = useMemo(
-    () => buildPlaceholderTemplate(targetStyle, publicationType, sections),
-    [targetStyle, publicationType, sections]
-  );
+  const built = useMemo(() => {
+    const base = buildPlaceholderTemplate(targetStyle, publicationType, sections);
+    if (!isCustom || customStyle.requiredSections.length === 0) return base;
+    const additions = buildRequiredDeclarationBlocks(customStyle.requiredSections, base.blocks);
+    if (additions.length === 0) return base;
+    const appendixIdx = base.blocks.findIndex(
+      (b) =>
+        b.type === 'heading1' &&
+        b.runs.map((r) => r.text).join('').trim().toLowerCase().startsWith('appendix')
+    );
+    const nextBlocks =
+      appendixIdx >= 0
+        ? [...base.blocks.slice(0, appendixIdx), ...additions, ...base.blocks.slice(appendixIdx)]
+        : [...base.blocks, ...additions];
+    return { ...base, blocks: nextBlocks };
+  }, [targetStyle, publicationType, sections, isCustom, customStyle.requiredSections]);
 
   const options: FormattingOptions = useMemo(
     () => ({
       targetStyle,
       paperMode,
-      fontId: 'times',
-      pageSize: 'letter',
+      fontId: isCustom ? customStyle.fontId : 'times',
+      pageSize: isCustom ? customStyle.pageSize : 'letter',
       mlaRepeatedAuthorDash: true,
-      includeMlaCoverPage: metadata.includeMlaCoverPage,
-      includeAbstractPage: metadata.includeAbstract,
+      includeMlaCoverPage: isCustom ? customStyle.separateTitlePage : metadata.includeMlaCoverPage,
+      includeAbstractPage: isCustom ? customStyle.includeAbstract : metadata.includeAbstract,
       applySmartQuotes: true,
       applyInTextConversion: false,
       applyCaptionFixes: false,
       highlightChangesInPreview: false,
       metadata,
+      customStyle: isCustom ? customStyle : undefined,
     }),
-    [targetStyle, paperMode, metadata]
+    [targetStyle, paperMode, metadata, isCustom, customStyle]
   );
 
   const sectionCheckboxes: { key: keyof TemplateSectionFlags; label: string; show: boolean }[] = [
@@ -164,12 +205,22 @@ export function TemplatesWorkspace({
   ];
 
   const handleDownloadCurrent = () => {
+    const activeLabel = isCustom
+      ? customStyle.name || 'Custom Format'
+      : STYLE_PROFILES[targetStyle].shortName;
     requireAuth(
-      `download the ${selectedPub.label} placeholder template (${STYLE_PROFILES[targetStyle].shortName}, .docx)`,
+      `download the ${selectedPub.label} placeholder template (${activeLabel}, .docx)`,
       async () => {
         setDownloading(true);
         try {
-          const styleSlug = isApa ? 'APA7' : 'MLA9';
+          const styleSlug = isCustom
+            ? (customStyle.name || 'Custom')
+                .replace(/[^a-zA-Z0-9]+/g, '_')
+                .replace(/^_|_$/g, '')
+                .slice(0, 28) || 'Custom'
+            : isApa
+            ? 'APA7'
+            : 'MLA9';
           const typeSlug = selectedPub.id
             .split('_')
             .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
@@ -185,7 +236,9 @@ export function TemplatesWorkspace({
             jobType: 'download_template_docx',
             targetStyle,
             paperMode: isApa ? paperMode : 'none',
-            detail: `Placeholder template: ${selectedPub.label}`,
+            detail: isCustom
+              ? `Custom template (${customStyle.name}): ${selectedPub.label}`
+              : `Placeholder template: ${selectedPub.label}`,
           });
         } finally {
           setDownloading(false);
@@ -237,14 +290,41 @@ export function TemplatesWorkspace({
               <label className="block text-xs font-semibold text-[var(--color-ink)]">
                 Style Guideline
                 <select
-                  value={targetStyle}
-                  onChange={(e) => handleStyleChange(e.target.value as StyleId)}
+                  value={styleMode}
+                  onChange={(e) => handleStyleChange(e.target.value as StyleMode)}
                   className="mt-1.5 w-full rounded-lg border border-[var(--color-line-strong)] bg-white px-3.5 py-2.5 text-sm font-medium text-[var(--color-ink)] focus:border-[var(--color-brand-blue)] focus:outline-none focus:ring-2 focus:ring-[var(--color-brand-teal)]/25"
                 >
                   <option value="apa7">APA 7th Edition</option>
                   <option value="mla9">MLA 9th Edition</option>
+                  <option value="custom">Custom Format (Journal / Conference)</option>
                 </select>
               </label>
+
+              {isCustom && (
+                <div className="rounded-lg border border-[var(--color-brand-teal-dark)]/40 bg-[var(--color-brand-teal-soft)]/50 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[var(--color-brand-navy)] truncate">
+                        {customStyle.name || 'Custom Journal Format'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] leading-snug text-[var(--color-ink-muted)]">
+                        {customStyle.pageSize.toUpperCase()} · {customStyle.fontSizePt} pt · {customStyle.lineSpacing}× · {customStyle.columns}-col ·{' '}
+                        {customStyle.alignment === 'justify' ? 'Justified' : 'Left'}
+                        {customStyle.blindReview ? ' · Double-blind' : ''}
+                        {customStyle.lineNumbers ? ' · Line #' : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCustomModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-navy)] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[var(--color-brand-blue)] shrink-0 cursor-pointer"
+                    >
+                      <SlidersHorizontal className="h-3 w-3 text-[#2DD4CF]" aria-hidden="true" />
+                      <span>Edit Questionnaire</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <label className="block text-xs font-semibold text-[var(--color-ink)]">
                 Publication Type
@@ -463,11 +543,15 @@ export function TemplatesWorkspace({
               <div className="flex items-center gap-1.5 font-semibold text-[var(--color-brand-navy)]">
                 <CheckCircle2 className="h-3.5 w-3.5 text-[var(--color-brand-teal-dark)]" aria-hidden="true" />
                 <span>
-                  {STYLE_PROFILES[targetStyle].shortName} Manual-Aligned Defaults Applied
+                  {isCustom
+                    ? `${customStyle.name || 'Custom Format'} Rules Applied`
+                    : `${STYLE_PROFILES[targetStyle].shortName} Manual-Aligned Defaults Applied`}
                 </span>
               </div>
               <p className="leading-relaxed">
-                {isApa
+                {isCustom
+                  ? `${customStyle.pageSize.toUpperCase()} · Margins ${customStyle.marginTopIn}/${customStyle.marginBottomIn}/${customStyle.marginLeftIn}/${customStyle.marginRightIn} in · ${customStyle.fontSizePt} pt · ${customStyle.lineSpacing}× spacing · ${customStyle.columns}-column · ${customStyle.citationSystem === 'numbered' ? '[1] numbered citations' : customStyle.citationSystem.toUpperCase()} · ${customStyle.requiredSections.length} declaration section${customStyle.requiredSections.length === 1 ? '' : 's'}.`
+                  : isApa
                   ? 'Times New Roman 12 pt · 1 in margins · Double-spaced (0 pt before/after) · 0.5 in paragraph indent · Flush left · No “Introduction” heading · L1–5 headings · Flush-left Note. · No period after Keywords · Appendix after References.'
                   : 'Times New Roman 12 pt · 1 in margins · Double-spaced (0 pt before/after) · 0.5 in paragraph indent · Last Name # header (0.5 in top) · Plain centered title · Fig. 1. below figure · Hanging-indent Works Cited.'}
               </p>
@@ -489,7 +573,7 @@ export function TemplatesWorkspace({
         <section className="lg:col-span-7">
           <div className="mb-3 flex items-center justify-between text-xs text-[var(--color-ink-muted)]">
             <span>
-              Live Preview · {STYLE_PROFILES[targetStyle].name} · {selectedPub.label}
+              Live Preview · {isCustom ? `${customStyle.name || 'Custom'} (Custom)` : STYLE_PROFILES[targetStyle].name} · {selectedPub.label}
             </span>
             <span className="tabular-nums">
               {built.citations.length} placeholder source{built.citations.length === 1 ? '' : 's'}
@@ -504,6 +588,15 @@ export function TemplatesWorkspace({
           </div>
         </section>
       </div>
+
+      {customModalOpen && (
+        <CustomStyleQuestionnaire
+          mode="modal"
+          profile={customStyle}
+          onChange={onUpdateCustomStyle}
+          onClose={() => setCustomModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

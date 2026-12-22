@@ -5,6 +5,7 @@ import {
   ExternalHyperlink,
   Header,
   ImageRun,
+  LineNumberRestartFormat,
   Packer,
   PageBreak,
   PageNumber,
@@ -89,12 +90,13 @@ function makeParagraph(
     leftIndent?: number;
     hanging?: number;
     pageBreakBefore?: boolean;
+    lineSpacingTwip?: number;
   }
 ): Paragraph {
   return new Paragraph({
     children,
     alignment: opts?.alignment ?? AlignmentType.LEFT,
-    spacing: { line: 480, before: 0, after: 0 },
+    spacing: { line: opts?.lineSpacingTwip ?? 480, before: 0, after: 0 },
     indent:
       opts?.firstLine || opts?.leftIndent || opts?.hanging
         ? {
@@ -119,20 +121,51 @@ export async function exportDocumentToDocx(params: {
   const inTextMatches = params.inTextMatches ?? [];
   const mediaAudit = params.mediaAudit ?? [];
 
+  const custom = options.customStyle;
   const profile = STYLE_PROFILES[options.targetStyle];
-  const font = getFontOption(options.fontId);
-  const pageSize = PAGE_SIZES[options.pageSize];
-  const sizeHalfPt = font.defaultSizePt * 2;
+  const font = getFontOption(custom ? custom.fontId : options.fontId);
+  const pageSize = PAGE_SIZES[custom ? custom.pageSize : options.pageSize];
+  const sizeHalfPt = Math.round((custom ? custom.fontSizePt : font.defaultSizePt) * 2);
+  const lineTwip = Math.round((custom ? custom.lineSpacing : 2) * 240);
+  const bodyAlign =
+    custom?.alignment === 'justify' ? AlignmentType.BOTH : AlignmentType.LEFT;
+  const firstLineTwip = custom
+    ? Math.round(custom.firstLineIndentIn * 1440)
+    : 720;
+  const isNumberedRefs = custom?.citationSystem === 'numbered';
   const meta = options.metadata;
 
-  const isApa = options.targetStyle === 'apa7';
+  const isApa = custom ? custom.citationSystem !== 'mla9' : options.targetStyle === 'apa7';
   const isApaPro = isApa && options.paperMode === 'professional';
-  const authorLastName = extractPrimaryLastName(meta.author || 'Author');
+  const isBlind = Boolean(custom?.blindReview);
+  const authorLastName = isBlind ? 'Anonymous' : extractPrimaryLastName(meta.author || 'Author');
   const shortTitle = formatShortTitle(meta.runningHead || meta.title || 'RUNNING HEAD', 50);
+
+  const mp = (
+    children: (DocxTextRun | ExternalHyperlink)[],
+    opts?: {
+      alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
+      firstLine?: number;
+      leftIndent?: number;
+      hanging?: number;
+      pageBreakBefore?: boolean;
+    }
+  ) => makeParagraph(children, { ...opts, lineSpacingTwip: lineTwip });
 
   // Build Running Header
   const headerChildren: DocxTextRun[] = [];
-  if (isApaPro) {
+  const effectiveHeaderStyle = custom
+    ? custom.headerStyle
+    : isApaPro
+    ? 'short_title_and_page'
+    : !isApa
+    ? 'author_and_page'
+    : 'page_only';
+  const hasLeftHeaderText =
+    effectiveHeaderStyle === 'short_title_and_page' ||
+    (effectiveHeaderStyle === 'custom_text' && Boolean(custom?.customHeaderText.trim()));
+
+  if (effectiveHeaderStyle === 'short_title_and_page') {
     headerChildren.push(
       new DocxTextRun({
         text: `${shortTitle}\t`,
@@ -141,7 +174,16 @@ export async function exportDocumentToDocx(params: {
         color: '000000',
       })
     );
-  } else if (!isApa) {
+  } else if (effectiveHeaderStyle === 'custom_text' && custom?.customHeaderText.trim()) {
+    headerChildren.push(
+      new DocxTextRun({
+        text: `${custom.customHeaderText.trim()}\t`,
+        font: font.docxName,
+        size: sizeHalfPt,
+        color: '000000',
+      })
+    );
+  } else if (effectiveHeaderStyle === 'author_and_page' && !isBlind) {
     headerChildren.push(
       new DocxTextRun({
         text: `${authorLastName} `,
@@ -151,27 +193,39 @@ export async function exportDocumentToDocx(params: {
       })
     );
   }
-  headerChildren.push(
-    new DocxTextRun({
-      children: [PageNumber.CURRENT],
-      font: font.docxName,
-      size: sizeHalfPt,
-      color: '000000',
-    })
-  );
+  if (effectiveHeaderStyle !== 'none') {
+    headerChildren.push(
+      new DocxTextRun({
+        children: [PageNumber.CURRENT],
+        font: font.docxName,
+        size: sizeHalfPt,
+        color: '000000',
+      })
+    );
+  }
 
-  const header = new Header({
-    children: [
-      new Paragraph({
-        alignment: isApaPro ? AlignmentType.LEFT : AlignmentType.RIGHT,
-        spacing: { before: 0, after: 0, line: 240 },
-        children: headerChildren,
-        tabStops: isApaPro
-          ? [{ type: 'right', position: pageSize.widthTwip - 2880 }]
-          : undefined,
-      }),
-    ],
-  });
+  const header =
+    effectiveHeaderStyle === 'none'
+      ? undefined
+      : new Header({
+          children: [
+            new Paragraph({
+              alignment: hasLeftHeaderText ? AlignmentType.LEFT : AlignmentType.RIGHT,
+              spacing: { before: 0, after: 0, line: 240 },
+              children: headerChildren,
+              tabStops: hasLeftHeaderText
+                ? [
+                    {
+                      type: 'right',
+                      position:
+                        pageSize.widthTwip -
+                        Math.round(((custom?.marginLeftIn ?? 1) + (custom?.marginRightIn ?? 1)) * 1440),
+                    },
+                  ]
+                : undefined,
+            }),
+          ],
+        });
 
   const docChildren: (Paragraph | Table)[] = [];
   const makeTextRun = (text: string, opts?: { bold?: boolean; italic?: boolean }) =>
@@ -184,20 +238,30 @@ export async function exportDocumentToDocx(params: {
       color: '000000',
     });
 
-  // ---- Title Page (APA 7 or optional MLA cover page) ----
-  const showSeparateTitlePage = isApa || options.includeMlaCoverPage;
+  // ---- Title Page (APA 7, optional MLA cover page, or Custom separateTitlePage) ----
+  const showSeparateTitlePage = custom
+    ? custom.separateTitlePage
+    : isApa || options.includeMlaCoverPage;
   const docTitle = meta.title.trim() || blocks.find((b) => b.type === 'title')?.runs.map((r) => r.text).join('') || 'Untitled Document';
 
   if (showSeparateTitlePage) {
     for (let i = 0; i < 3; i++) {
-      docChildren.push(makeParagraph([makeTextRun('')]));
+      docChildren.push(mp([makeTextRun('')]));
     }
     docChildren.push(
-      makeParagraph([makeTextRun(toTitleCase(docTitle, options.targetStyle), { bold: isApa })], {
+      mp([makeTextRun(toTitleCase(docTitle, options.targetStyle), { bold: isApa })], {
         alignment: AlignmentType.CENTER,
       })
     );
-    docChildren.push(makeParagraph([makeTextRun('')]));
+    docChildren.push(mp([makeTextRun('')]));
+
+    if (isBlind) {
+      docChildren.push(
+        mp([makeTextRun('[Author Name(s), Affiliation(s), and ORCID Omitted for Double-Blind Review]', { italic: true })], {
+          alignment: AlignmentType.CENTER,
+        })
+      );
+    } else {
 
     const authorEntries = meta.authorsList?.filter((a) => a.name.trim() || a.affiliation.trim()) ?? [];
     if (authorEntries.length > 0) {
@@ -255,33 +319,34 @@ export async function exportDocumentToDocx(params: {
         docChildren.push(makeParagraph([makeTextRun(authorsLine)], { alignment: AlignmentType.CENTER }));
       }
       if (meta.affiliation) {
-        docChildren.push(makeParagraph([makeTextRun(meta.affiliation)], { alignment: AlignmentType.CENTER }));
+        docChildren.push(mp([makeTextRun(meta.affiliation)], { alignment: AlignmentType.CENTER }));
       }
     }
 
     if (meta.degreeProgram?.trim()) {
-      docChildren.push(makeParagraph([makeTextRun(meta.degreeProgram.trim())], { alignment: AlignmentType.CENTER }));
+      docChildren.push(mp([makeTextRun(meta.degreeProgram.trim())], { alignment: AlignmentType.CENTER }));
     }
 
     if (isApa && options.paperMode === 'student') {
-      if (meta.course) docChildren.push(makeParagraph([makeTextRun(meta.course)], { alignment: AlignmentType.CENTER }));
-      if (meta.instructor) docChildren.push(makeParagraph([makeTextRun(meta.instructor)], { alignment: AlignmentType.CENTER }));
-      if (meta.date) docChildren.push(makeParagraph([makeTextRun(meta.date)], { alignment: AlignmentType.CENTER }));
+      if (meta.course) docChildren.push(mp([makeTextRun(meta.course)], { alignment: AlignmentType.CENTER }));
+      if (meta.instructor) docChildren.push(mp([makeTextRun(meta.instructor)], { alignment: AlignmentType.CENTER }));
+      if (meta.date) docChildren.push(mp([makeTextRun(meta.date)], { alignment: AlignmentType.CENTER }));
     } else if (isApaPro && meta.authorNote.trim()) {
-      for (let i = 0; i < 3; i++) docChildren.push(makeParagraph([makeTextRun('')]));
-      docChildren.push(makeParagraph([makeTextRun('Author Note', { bold: true })], { alignment: AlignmentType.CENTER }));
+      for (let i = 0; i < 3; i++) docChildren.push(mp([makeTextRun('')]));
+      docChildren.push(mp([makeTextRun('Author Note', { bold: true })], { alignment: AlignmentType.CENTER }));
       const noteParagraphs = meta.authorNote
         .split(/\r?\n+/)
         .map((line) => line.trim())
         .filter(Boolean);
       for (const noteLine of noteParagraphs) {
-        docChildren.push(makeParagraph([makeTextRun(noteLine)], { firstLine: 720 }));
+        docChildren.push(mp([makeTextRun(noteLine)], { firstLine: firstLineTwip || undefined }));
       }
     } else if (!isApa && meta.date) {
-      if (meta.course) docChildren.push(makeParagraph([makeTextRun(meta.course)], { alignment: AlignmentType.CENTER }));
-      if (meta.instructor) docChildren.push(makeParagraph([makeTextRun(meta.instructor)], { alignment: AlignmentType.CENTER }));
-      docChildren.push(makeParagraph([makeTextRun(meta.date)], { alignment: AlignmentType.CENTER }));
+      if (meta.course) docChildren.push(mp([makeTextRun(meta.course)], { alignment: AlignmentType.CENTER }));
+      if (meta.instructor) docChildren.push(mp([makeTextRun(meta.instructor)], { alignment: AlignmentType.CENTER }));
+      docChildren.push(mp([makeTextRun(meta.date)], { alignment: AlignmentType.CENTER }));
     }
+    } // end !isBlind
 
     docChildren.push(new Paragraph({ children: [new PageBreak()] }));
   }
@@ -289,18 +354,23 @@ export async function exportDocumentToDocx(params: {
   // ---- Abstract Page (if APA 7 and included) ----
   const existingAbstract = blocks.find((b) => b.type === 'abstractBody');
   const abstractText = meta.abstract.trim() || existingAbstract?.runs.map((r) => r.text).join('').trim() || '';
-  if (isApa && options.includeAbstractPage && abstractText) {
-    docChildren.push(makeParagraph([makeTextRun('Abstract', { bold: true })], { alignment: AlignmentType.CENTER }));
-    docChildren.push(makeParagraph([makeTextRun(abstractText)])); // unindented per APA 7
-    const kwText = meta.keywords.trim().replace(/\.+$/, ''); // APA 7: no period after keywords
-    if (kwText) {
+  if (
+    (custom ? custom.includeAbstract : isApa && options.includeAbstractPage) &&
+    abstractText
+  ) {
+    docChildren.push(mp([makeTextRun('Abstract', { bold: true })], { alignment: AlignmentType.CENTER }));
+    docChildren.push(mp([makeTextRun(abstractText)], { alignment: bodyAlign })); // unindented
+    const kwText = meta.keywords.trim().replace(/\.+$/, '');
+    if (kwText && (custom ? custom.includeKeywords : true)) {
       docChildren.push(
-        makeParagraph([makeTextRun('Keywords: ', { italic: true }), makeTextRun(kwText)], {
-          firstLine: 720,
+        mp([makeTextRun('Keywords: ', { italic: true }), makeTextRun(kwText)], {
+          firstLine: firstLineTwip || undefined,
         })
       );
     }
-    docChildren.push(new Paragraph({ children: [new PageBreak()] }));
+    if (showSeparateTitlePage) {
+      docChildren.push(new Paragraph({ children: [new PageBreak()] }));
+    }
   }
 
   // ---- MLA 9 First-Page Header Block (no cover page; group projects list each author on their own line) ----
@@ -349,6 +419,9 @@ export async function exportDocumentToDocx(params: {
   const bodyBlocks = appendixStartIdx >= 0 ? allFlowBlocks.slice(0, appendixStartIdx) : allFlowBlocks;
   const appendixBlocks = appendixStartIdx >= 0 ? allFlowBlocks.slice(appendixStartIdx) : [];
 
+  let h1Count = 0;
+  let h2Count = 0;
+  let h3Count = 0;
   const renderFlowBlocks = (list: DocumentBlock[]) => {
     for (let i = 0; i < list.length; i++) {
       const block = list[i];
@@ -368,16 +441,25 @@ export async function exportDocumentToDocx(params: {
           runChildren.push(...buildDocxRuns(nextRuns, font.docxName, sizeHalfPt));
           i += 1;
         }
-        docChildren.push(makeParagraph(runChildren, { firstLine: 720 }));
+        docChildren.push(mp(runChildren, { firstLine: firstLineTwip || undefined, alignment: bodyAlign }));
         continue;
       }
 
       if (block.type === 'heading1') {
-        const text = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
-        const startsNewPage = /^Appendix\b/i.test(text);
+        const rawText = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+        const startsNewPage = /^Appendix\b/i.test(rawText);
+        if (!startsNewPage && custom?.numberedHeadings && !/^\d+\./.test(rawText)) {
+          h1Count += 1;
+          h2Count = 0;
+          h3Count = 0;
+        }
+        const prefix =
+          !startsNewPage && custom?.numberedHeadings && !/^\d+\./.test(rawText)
+            ? `${h1Count}. `
+            : '';
         docChildren.push(
-          makeParagraph([makeTextRun(text, { bold: true })], {
-            alignment: isApa ? AlignmentType.CENTER : AlignmentType.LEFT,
+          mp([makeTextRun(`${prefix}${rawText}`, { bold: true })], {
+            alignment: isApa && !custom?.numberedHeadings ? AlignmentType.CENTER : AlignmentType.LEFT,
             pageBreakBefore: startsNewPage,
           })
         );
@@ -385,9 +467,17 @@ export async function exportDocumentToDocx(params: {
       }
 
       if (block.type === 'heading2') {
-        const text = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+        const rawText = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+        if (custom?.numberedHeadings && !/^\d+\.\d+/.test(rawText)) {
+          h2Count += 1;
+          h3Count = 0;
+        }
+        const prefix =
+          custom?.numberedHeadings && !/^\d+\.\d+/.test(rawText)
+            ? `${Math.max(1, h1Count)}.${h2Count} `
+            : '';
         docChildren.push(
-          makeParagraph([makeTextRun(text, { bold: isApa, italic: !isApa })], {
+          mp([makeTextRun(`${prefix}${rawText}`, { bold: isApa, italic: !isApa })], {
             alignment: AlignmentType.LEFT,
           })
         );
@@ -395,10 +485,17 @@ export async function exportDocumentToDocx(params: {
       }
 
       if (block.type === 'heading3') {
-        const text = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+        const rawText = toTitleCase(block.runs.map((r) => r.text).join('').trim(), options.targetStyle);
+        if (custom?.numberedHeadings && !/^\d+\.\d+\.\d+/.test(rawText)) {
+          h3Count += 1;
+        }
+        const prefix =
+          custom?.numberedHeadings && !/^\d+\.\d+\.\d+/.test(rawText)
+            ? `${Math.max(1, h1Count)}.${Math.max(1, h2Count)}.${h3Count} `
+            : '';
         docChildren.push(
-          makeParagraph([makeTextRun(text, { bold: true, italic: isApa })], {
-            alignment: isApa ? AlignmentType.LEFT : AlignmentType.CENTER,
+          mp([makeTextRun(`${prefix}${rawText}`, { bold: true, italic: isApa })], {
+            alignment: isApa || custom?.numberedHeadings ? AlignmentType.LEFT : AlignmentType.CENTER,
           })
         );
         continue;
@@ -581,9 +678,9 @@ export async function exportDocumentToDocx(params: {
       const isCenteredPlaceholder = /^\[Insert your .*\]$/i.test(plain);
 
       docChildren.push(
-        makeParagraph(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
-          alignment: isCenteredPlaceholder ? AlignmentType.CENTER : AlignmentType.LEFT,
-          firstLine: isNoteOrSource || isCenteredPlaceholder ? undefined : 720,
+        mp(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
+          alignment: isCenteredPlaceholder ? AlignmentType.CENTER : bodyAlign,
+          firstLine: isNoteOrSource || isCenteredPlaceholder || !firstLineTwip ? undefined : firstLineTwip,
         })
       );
     }
@@ -593,22 +690,29 @@ export async function exportDocumentToDocx(params: {
 
   // ---- References / Works Cited Section ----
   if (citations.length > 0) {
-    const sorted = sortCitations(citations, options.targetStyle);
-    const refHeading =
-      sorted.length === 1 ? profile.referenceTitleSingular : profile.referenceTitlePlural;
+    const sorted = isNumberedRefs
+      ? [...citations]
+      : sortCitations(citations, options.targetStyle);
+    const refHeading = custom?.referenceHeading.trim()
+      ? custom.referenceHeading.trim()
+      : sorted.length === 1
+      ? profile.referenceTitleSingular
+      : profile.referenceTitlePlural;
+    const refBold = custom ? custom.referenceHeadingBold : profile.referenceTitleBold;
 
     docChildren.push(
-      makeParagraph([makeTextRun(refHeading, { bold: profile.referenceTitleBold })], {
-        alignment: AlignmentType.CENTER,
-        pageBreakBefore: true,
+      mp([makeTextRun(refHeading, { bold: refBold })], {
+        alignment: custom?.columns === 2 ? AlignmentType.LEFT : AlignmentType.CENTER,
+        pageBreakBefore: custom?.columns !== 2,
       })
     );
 
     let prevGroupKey = '';
-    for (const cite of sorted) {
+    sorted.forEach((cite, cIdx) => {
       const groupKey = getAuthorGroupKey(cite);
       const isRepeatedMla =
         !isApa &&
+        !isNumberedRefs &&
         options.mlaRepeatedAuthorDash &&
         Boolean(groupKey) &&
         groupKey === prevGroupKey;
@@ -617,19 +721,28 @@ export async function exportDocumentToDocx(params: {
       const { runs } = formatCitationToRuns(cite, options.targetStyle, {
         isRepeatedAuthorMla: isRepeatedMla,
       });
+      const finalRuns: TextRun[] = isNumberedRefs
+        ? [{ text: `[${cIdx + 1}] ` }, ...runs]
+        : runs;
       docChildren.push(
-        makeParagraph(buildDocxRuns(runs, font.docxName, sizeHalfPt), {
-          leftIndent: 720,
-          hanging: 720,
+        mp(buildDocxRuns(finalRuns, font.docxName, sizeHalfPt), {
+          leftIndent: isNumberedRefs ? 540 : 720,
+          hanging: isNumberedRefs ? 540 : 720,
+          alignment: bodyAlign,
         })
       );
-    }
+    });
   }
 
   // ---- APA 7 Appendices (after References, each starting on a new page) ----
   if (appendixBlocks.length > 0) {
     renderFlowBlocks(appendixBlocks);
   }
+
+  const marginTopTwip = Math.round((custom?.marginTopIn ?? 1) * 1440);
+  const marginBottomTwip = Math.round((custom?.marginBottomIn ?? 1) * 1440);
+  const marginLeftTwip = Math.round((custom?.marginLeftIn ?? 1) * 1440);
+  const marginRightTwip = Math.round((custom?.marginRightIn ?? 1) * 1440);
 
   const doc = new Document({
     styles: {
@@ -641,7 +754,7 @@ export async function exportDocumentToDocx(params: {
             color: '000000',
           },
           paragraph: {
-            spacing: { line: 480, before: 0, after: 0 },
+            spacing: { line: lineTwip, before: 0, after: 0 },
           },
         },
       },
@@ -655,16 +768,30 @@ export async function exportDocumentToDocx(params: {
               height: pageSize.heightTwip,
             },
             margin: {
-              top: 1440,
-              right: 1440,
-              bottom: 1440,
-              left: 1440,
+              top: marginTopTwip,
+              right: marginRightTwip,
+              bottom: marginBottomTwip,
+              left: marginLeftTwip,
               header: 720,
               footer: 720,
             },
           },
+          column:
+            custom?.columns === 2
+              ? {
+                  count: 2,
+                  space: 480,
+                }
+              : undefined,
+          lineNumbers: custom?.lineNumbers
+            ? {
+                countBy: 1,
+                start: 1,
+                restart: LineNumberRestartFormat.NEW_PAGE,
+              }
+            : undefined,
         },
-        headers: { default: header },
+        headers: header ? { default: header } : undefined,
         children: docChildren,
       },
     ],

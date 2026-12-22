@@ -11,6 +11,8 @@ import { PrivacyView } from './components/PrivacyView';
 import { AdminLogView } from './components/AdminLogView';
 import { AuthGateModal } from './components/AuthGateModal';
 import { signInWithGoogle, signOutUser, subscribeToAuth } from './lib/firebase';
+import { loadCustomStyleLocal, saveCustomStyleLocal } from './lib/customStyle';
+import type { CustomStyleProfile } from './types/document';
 
 const TAB_TO_HASH: Record<ActiveTab, string> = {
   home: '#/',
@@ -44,7 +46,13 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [gateActionLabel, setGateActionLabel] = useState<string | null>(null);
+  const [customStyle, setCustomStyle] = useState<CustomStyleProfile>(() => loadCustomStyleLocal());
   const pendingActionRef = useRef<(() => void | Promise<void>) | null>(null);
+
+  const handleUpdateCustomStyle = useCallback((next: CustomStyleProfile) => {
+    setCustomStyle(next);
+    saveCustomStyleLocal(next);
+  }, []);
 
   const navigate = useCallback((tab: ActiveTab) => {
     setActiveTab(tab);
@@ -137,13 +145,23 @@ export default function App() {
           <TemplatesWorkspace
             requireAuth={requireAuth}
             onOpenCompose={() => navigate('compose')}
+            customStyle={customStyle}
+            onUpdateCustomStyle={handleUpdateCustomStyle}
           />
         )}
         {activeTab === 'compose' && (
-          <ComposeWorkspace requireAuth={requireAuth} />
+          <ComposeWorkspace
+            requireAuth={requireAuth}
+            customStyle={customStyle}
+            onUpdateCustomStyle={handleUpdateCustomStyle}
+          />
         )}
         {activeTab === 'formatter' && (
-          <FormatterWorkspace requireAuth={requireAuth} />
+          <FormatterWorkspace
+            requireAuth={requireAuth}
+            customStyle={customStyle}
+            onUpdateCustomStyle={handleUpdateCustomStyle}
+          />
         )}
         {activeTab === 'guide' && <StyleGuideView />}
         {activeTab === 'manual' && <UserManualView onNavigate={navigate} />}
