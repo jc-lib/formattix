@@ -35,6 +35,44 @@ service cloud.firestore {
         && request.auth.token.email == 'cjoy.socialm@gmail.com';
     }
 
+    function isApprovedUser() {
+      return isAdmin() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/user_approvals/$(request.auth.uid))
+        && get(/databases/$(database)/documents/user_approvals/$(request.auth.uid)).data.status == 'approved'
+      );
+    }
+
+    function isValidApprovalRecord(data, uid) {
+      return data.keys().hasAll([
+          'userId',
+          'userEmail',
+          'status',
+          'requestedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'userEmail',
+          'userDisplayName',
+          'status',
+          'requestedAt',
+          'updatedAt',
+          'updatedBy',
+          'note'
+        ])
+        && data.userId is string
+        && data.userId == uid
+        && data.userEmail is string
+        && data.userEmail.size() >= 3
+        && data.userEmail.size() <= 200
+        && (!('userDisplayName' in data) || (data.userDisplayName is string && data.userDisplayName.size() <= 120))
+        && data.status is string
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200));
+    }
+
     function isValidActivityLog(data) {
       return data.keys().hasAll([
           'userId',
@@ -82,16 +120,54 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    // User Approvals: admin manages allow/reject/revoke; unapproved users can only request 'pending' access
+    match /user_approvals/{uid} {
+      // Users can read their own approval status; admin can read and list all users
+      allow get: if isValidId(uid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == uid));
+      allow list: if isAdmin();
+
+      // Users can only create their own initial 'pending' request; admin can create any valid status
+      allow create: if isValidId(uid)
+        && isValidApprovalRecord(incoming(), uid)
+        && incoming().requestedAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isVerifiedUser()
+            && uid == request.auth.uid
+            && incoming().userEmail == request.auth.token.email
+            && incoming().status == 'pending'
+            && !('updatedBy' in incoming())
+            && !('note' in incoming()))
+          ||
+          (isAdmin()
+            && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.token.email))
+        );
+
+      // Only verified admin can approve, reject, revoke, or edit notes
+      allow update: if isAdmin()
+        && isValidId(uid)
+        && isValidApprovalRecord(incoming(), uid)
+        && incoming().userId == resource.data.userId
+        && incoming().userEmail == resource.data.userEmail
+        && incoming().requestedAt == resource.data.requestedAt
+        && incoming().updatedAt == request.time
+        && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.token.email);
+
+      // Only verified admin can remove an approval record
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
     // Activity Log: append-only lightweight metadata (NO documents stored)
     match /activity_logs/{logId} {
       // Only verified admin can read individual logs or query the list
       allow get: if isAdmin() && isValidId(logId);
       allow list: if isAdmin();
 
-      // Any verified Google-authenticated user can log their own operation
+      // Any verified user can record sign-in; only admin-approved users can log upload/download operations
       allow create: if isVerifiedUser()
         && isValidId(logId)
-        && isValidActivityLog(incoming());
+        && isValidActivityLog(incoming())
+        && (incoming().jobType == 'user_sign_in' || isApprovedUser());
 
       // Logs are strictly immutable
       allow update: if false;

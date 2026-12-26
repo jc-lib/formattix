@@ -599,6 +599,7 @@ export function TemplatesWorkspace({
           mode="modal"
           profile={customStyle}
           onChange={onUpdateCustomStyle}
+          requireAuth={requireAuth}
           onClose={() => setCustomModalOpen(false)}
         />
       )}

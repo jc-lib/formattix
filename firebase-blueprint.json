@@ -1,5 +1,65 @@
 {
   "entities": {
+    "UserApproval": {
+      "title": "UserApproval",
+      "description": "Access approval record gating upload and download operations. Only the verified administrator may approve, reject, revoke, or delete records.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200,
+          "description": "Verified Google account email."
+        },
+        "userDisplayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Google profile display name (if available)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"],
+          "description": "Approval state controlling upload and download access."
+        },
+        "requestedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user first requested access."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last status update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Verified admin email that last updated the record."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional short admin note (e.g., course or department)."
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "status",
+        "requestedAt",
+        "updatedAt"
+      ]
+    },
     "ActivityLog": {
       "title": "ActivityLog",
       "description": "Lightweight append-only audit entry recording timestamp and job type performed. No document contents or file binaries are ever stored.",
@@ -71,11 +131,17 @@
     }
   },
   "firestore": {
+    "/user_approvals/{uid}": {
+      "schema": {
+        "$ref": "#/entities/UserApproval"
+      },
+      "description": "User approval gate. Verified users may create only their own initial pending record and read their own status; only admin (cjoy.socialm@gmail.com) may list, approve, reject/revoke, edit notes, or delete records."
+    },
     "/activity_logs/{logId}": {
       "schema": {
         "$ref": "#/entities/ActivityLog"
       },
-      "description": "Immutable append-only activity log. Verified users may create their own log entry; only admin (cjoy.socialm@gmail.com) may read, list, or prune entries."
+      "description": "Immutable append-only activity log. Verified users may log sign-in; only admin-approved users may log upload/download operations; only admin (cjoy.socialm@gmail.com) may read, list, or prune entries."
     }
   }
 }

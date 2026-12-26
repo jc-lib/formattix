@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { isUserAdmin } from '../lib/firebase';
+import { isUserAdmin, type UserApprovalStatus } from '../lib/firebase';
 import { GoogleLogo } from './GoogleLogo';
 
 export type ActiveTab =
@@ -34,6 +34,8 @@ interface TopBarProps {
   onSelectTab: (tab: ActiveTab) => void;
   user: User | null;
   authReady: boolean;
+  approvalStatus: 'loading' | UserApprovalStatus;
+  pendingApprovalsCount?: number;
   onSignIn: () => void;
   onSignOut: () => void;
   signingIn?: boolean;
@@ -44,6 +46,8 @@ export function TopBar({
   onSelectTab,
   user,
   authReady,
+  approvalStatus,
+  pendingApprovalsCount = 0,
   onSignIn,
   onSignOut,
   signingIn,
@@ -51,7 +55,7 @@ export function TopBar({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isAdmin = isUserAdmin(user);
 
-  const navItems: { id: ActiveTab; label: string; icon: LucideIcon }[] = [
+  const navItems: { id: ActiveTab; label: string; icon: LucideIcon; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'templates', label: 'Templates', icon: LayoutTemplate },
     { id: 'compose', label: 'Compose', icon: FilePenLine },
@@ -59,7 +63,16 @@ export function TopBar({
     { id: 'guide', label: 'Style Guides', icon: BookOpen },
     { id: 'manual', label: 'User Manual', icon: HelpCircle },
     { id: 'privacy', label: 'Privacy', icon: ShieldCheck },
-    ...(isAdmin ? [{ id: 'admin' as ActiveTab, label: 'Admin Log', icon: ClipboardList }] : []),
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin' as ActiveTab,
+            label: 'Admin',
+            icon: ClipboardList,
+            badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+          },
+        ]
+      : []),
   ];
 
   const brandLetters = ['F', 'O', 'R', 'M', 'A', 'T', 'T', 'I', 'X'];
@@ -137,6 +150,11 @@ export function TopBar({
                   aria-hidden="true"
                 />
                 <span>{item.label}</span>
+                {item.badge !== undefined && (
+                  <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-bold text-[#041633] tabular-nums">
+                    {item.badge}
+                  </span>
+                )}
                 {isActive && (
                   <span className="absolute right-0 bottom-0 left-0 h-[2.5px] rounded-full bg-gradient-to-r from-[#2DD4CF] to-[#38BDF8]" />
                 )}
@@ -169,7 +187,17 @@ export function TopBar({
                     {user.displayName || 'Signed in'}
                   </span>
                   <span className="truncate text-[10px] text-[#B8CCE4]">
-                    {isAdmin ? 'Admin' : user.email}
+                    {isAdmin ? (
+                      'Admin'
+                    ) : approvalStatus === 'approved' ? (
+                      <span className="text-[#2DD4CF] font-medium">Approved</span>
+                    ) : approvalStatus === 'rejected' ? (
+                      <span className="text-red-300 font-medium">Not Approved</span>
+                    ) : approvalStatus === 'loading' ? (
+                      'Checking…'
+                    ) : (
+                      <span className="text-amber-300 font-medium">Pending Approval</span>
+                    )}
                   </span>
                 </div>
               </div>
@@ -244,7 +272,12 @@ export function TopBar({
                     aria-hidden="true"
                   />
                   <span>{item.label}</span>
-                  {isActive && (
+                  {item.badge !== undefined && (
+                    <span className="ml-auto inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-[#041633] tabular-nums">
+                      {item.badge}
+                    </span>
+                  )}
+                  {isActive && item.badge === undefined && (
                     <span className="ml-auto h-2 w-2 rounded-full bg-[#2DD4CF]" aria-hidden="true" />
                   )}
                 </button>

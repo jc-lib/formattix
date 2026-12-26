@@ -16,7 +16,7 @@ A privacy-first, browser-side academic document studio for **APA 7th Edition**, 
 
 - **Zero document storage:** Uploaded `.docx` files, composed text, images, tables, citations, and `.formattix.json` drafts stay strictly inside your browser and device.
 - **Passphrase encryption:** Draft passphrases are never transmitted or stored—forgotten passphrases cannot be recovered.
-- **Minimal audit log:** Browsing, live previews, downloading the User Manual PDF, and downloading the blank CSV reference template work without signing in. Google Sign-In is requested for `.docx` uploads/downloads, loading the Format sample draft, importing citations in Format, and exporting change reports. Only the verified email, display name, timestamp, operation type, and base style profile (`apa7`, `mla9`, or `none`) are logged to Firestore under administrator-only read rules.
+- **Admin approval & minimal audit log:** Browsing, live previews, Style Guides, and reading the User Manual work without signing in. **All uploads and downloads** (`.docx`, `.formattix.json`, `.style.json`, `.bib`/`.ris`/`.csv`, images, User Manual PDF, CSV template, and change reports) require Google Sign-In **and** explicit administrator approval (`user_approvals/{uid}.status == "approved"`), enforced both in the UI and by Firestore security rules. Only the verified email, display name, approval status, timestamp, operation type, and base style profile (`apa7`, `mla9`, or `none`) are stored in Firestore under administrator-only management rules.
 
 ## Tech Stack
 

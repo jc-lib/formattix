@@ -31,6 +31,7 @@ import { FONT_OPTIONS, PAGE_SIZES } from '../lib/styleProfiles';
 interface CustomStyleQuestionnaireProps {
   profile: CustomStyleProfile;
   onChange: (next: CustomStyleProfile) => void;
+  requireAuth?: (actionLabel: string, action: () => void | Promise<void>) => void;
   onClose?: () => void;
   onCancel?: () => void;
   mode?: 'panel' | 'modal';
@@ -39,6 +40,7 @@ interface CustomStyleQuestionnaireProps {
 export function CustomStyleQuestionnaire({
   profile,
   onChange,
+  requireAuth,
   onClose,
   onCancel,
   mode = 'panel',
@@ -135,7 +137,15 @@ export function CustomStyleQuestionnaire({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => downloadCustomStyleJson(profile)}
+            onClick={() => {
+              if (requireAuth) {
+                requireAuth('download the custom style profile (.style.json)', () =>
+                  downloadCustomStyleJson(profile)
+                );
+              } else {
+                downloadCustomStyleJson(profile);
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--color-brand-navy)] hover:border-[var(--color-brand-blue)] cursor-pointer"
           >
             <Download className="h-3.5 w-3.5 text-[var(--color-brand-teal-dark)]" aria-hidden="true" />
@@ -143,7 +153,15 @@ export function CustomStyleQuestionnaire({
           </button>
           <button
             type="button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (requireAuth) {
+                requireAuth('upload a custom style profile (.style.json)', () =>
+                  fileInputRef.current?.click()
+                );
+              } else {
+                fileInputRef.current?.click();
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--color-brand-navy)] hover:border-[var(--color-brand-blue)] cursor-pointer"
           >
             <Upload className="h-3.5 w-3.5 text-[var(--color-brand-blue)]" aria-hidden="true" />

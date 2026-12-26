@@ -32,6 +32,7 @@ import {
 
 interface UserManualViewProps {
   onNavigate: (tab: ActiveTab) => void;
+  requireAuth: (actionLabel: string, action: () => void | Promise<void>) => void;
 }
 
 interface ManualStep {
@@ -164,9 +165,9 @@ const MANUAL_SECTIONS: ManualSection[] = [
           'You can browse the Home page, inspect live template previews, read this User Manual, compare Style Guides, and review the Privacy policy without logging in.',
       },
       {
-        title: 'Sign in with Google for document actions',
+        title: 'Sign in & obtain admin approval for uploads and downloads',
         detail:
-          'Browsing, previews, downloading the User Manual PDF, and downloading the blank CSV reference template work without signing in. Whenever you download a .docx file, upload a manuscript, load the Format sample draft, import citations in Format, or export a change report, Formattix prompts a quick Google Sign-In popup. Only your email, display name, timestamp, operation type, and base style profile are logged for auditing.',
+          'Browsing, previews, reading this User Manual, and viewing Style Guides are open to everyone. Uploading or downloading any file (.docx, .formattix.json, .style.json, .bib/.ris/.csv, images, User Manual PDF, CSV template, or change reports) requires signing in with Google AND waiting for administrator approval. New accounts automatically appear as Pending in the Admin Panel until approved.',
       },
       {
         title: 'Use Word (.docx) files for uploads',
@@ -629,8 +630,8 @@ const FILE_FORMAT_ROWS = [
 
 const FAQ_ITEMS = [
   {
-    q: 'Why does Formattix ask me to sign in with Google?',
-    a: 'Browsing the site, previews, Style Guides, this User Manual PDF, and the blank CSV reference template are completely open. Google Sign-In is requested for .docx uploads/downloads, loading the Format sample draft, importing citations in Format, and exporting change reports so basic operation timestamps can be audited without storing any document content.',
+    q: 'Why does Formattix ask for sign-in and admin approval?',
+    a: 'Browsing the site, previews, Style Guides, and this User Manual are completely open. To protect usage, every upload and download (.docx, .formattix.json, .style.json, .bib/.ris/.csv, images, PDF manual, CSV template, and change reports) requires Google Sign-In and administrator approval—without approval, no user can upload or download files.',
   },
   {
     q: 'Can I upload a PDF, Google Doc, or old .doc file directly?',
@@ -654,7 +655,7 @@ const FAQ_ITEMS = [
   },
 ];
 
-export function UserManualView({ onNavigate }: UserManualViewProps) {
+export function UserManualView({ onNavigate, requireAuth }: UserManualViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [openIds, setOpenIds] = useState<string[]>(['getting-started', 'templates']);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
@@ -716,59 +717,61 @@ export function UserManualView({ onNavigate }: UserManualViewProps) {
   ];
 
   const handleDownloadPdf = () => {
-    setPdfNotice(null);
-    setDownloadingPdf(true);
-    try {
-      const blob = generateUserManualPdf({
-        quickStart: QUICK_START_STEPS.map((item, idx) => ({
-          step: item.step,
-          title: item.title,
-          description: item.description,
-          rgb: QUICK_START_RGB[idx] ?? [0, 122, 130],
-        })),
-        sections: MANUAL_SECTIONS.map((sec) => {
-          const palette = SECTION_PDF_COLORS[sec.id] ?? {
-            accent: [0, 82, 165],
-            soft: [239, 246, 255],
-            border: [191, 219, 254],
-          };
-          return {
-            id: sec.id,
-            number: sec.number,
-            title: sec.title,
-            shortTitle: sec.shortTitle,
-            subtitle: sec.subtitle,
-            accentRgb: palette.accent,
-            softRgb: palette.soft,
-            borderRgb: palette.border,
-            overview: sec.overview,
-            steps: sec.steps,
-            tips: sec.tips,
-            warning: sec.warning,
-            customTable: sec.customTable,
-          };
-        }),
-        shortcuts: QUICK_PASTE_SHORTCUTS,
-        fileFormats: FILE_FORMAT_ROWS.map((r) => ({
-          format: r.format,
-          purpose: r.purpose,
-          support: r.support,
-        })),
-        styleCompare: STYLE_CHEAT_ROWS,
-        faqs: FAQ_ITEMS,
-        officialLinks: OFFICIAL_STYLE_LINKS,
-      });
+    requireAuth('download the Formattix User Manual (PDF)', () => {
+      setPdfNotice(null);
+      setDownloadingPdf(true);
+      try {
+        const blob = generateUserManualPdf({
+          quickStart: QUICK_START_STEPS.map((item, idx) => ({
+            step: item.step,
+            title: item.title,
+            description: item.description,
+            rgb: QUICK_START_RGB[idx] ?? [0, 122, 130],
+          })),
+          sections: MANUAL_SECTIONS.map((sec) => {
+            const palette = SECTION_PDF_COLORS[sec.id] ?? {
+              accent: [0, 82, 165],
+              soft: [239, 246, 255],
+              border: [191, 219, 254],
+            };
+            return {
+              id: sec.id,
+              number: sec.number,
+              title: sec.title,
+              shortTitle: sec.shortTitle,
+              subtitle: sec.subtitle,
+              accentRgb: palette.accent,
+              softRgb: palette.soft,
+              borderRgb: palette.border,
+              overview: sec.overview,
+              steps: sec.steps,
+              tips: sec.tips,
+              warning: sec.warning,
+              customTable: sec.customTable,
+            };
+          }),
+          shortcuts: QUICK_PASTE_SHORTCUTS,
+          fileFormats: FILE_FORMAT_ROWS.map((r) => ({
+            format: r.format,
+            purpose: r.purpose,
+            support: r.support,
+          })),
+          styleCompare: STYLE_CHEAT_ROWS,
+          faqs: FAQ_ITEMS,
+          officialLinks: OFFICIAL_STYLE_LINKS,
+        });
 
-      triggerPdfDownload(blob, 'Formattix_User_Manual.pdf');
-      setPdfNotice('Downloaded Formattix_User_Manual.pdf');
-      window.setTimeout(() => setPdfNotice(null), 4000);
-    } catch (err) {
-      setPdfNotice(
-        err instanceof Error ? `PDF export failed: ${err.message}` : 'Could not generate PDF.'
-      );
-    } finally {
-      setDownloadingPdf(false);
-    }
+        triggerPdfDownload(blob, 'Formattix_User_Manual.pdf');
+        setPdfNotice('Downloaded Formattix_User_Manual.pdf');
+        window.setTimeout(() => setPdfNotice(null), 4000);
+      } catch (err) {
+        setPdfNotice(
+          err instanceof Error ? `PDF export failed: ${err.message}` : 'Could not generate PDF.'
+        );
+      } finally {
+        setDownloadingPdf(false);
+      }
+    });
   };
 
   const jumpToSection = (id: string) => {

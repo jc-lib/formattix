@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { HeroSection } from './components/HeroSection';
@@ -10,7 +10,17 @@ import { UserManualView } from './components/UserManualView';
 import { PrivacyView } from './components/PrivacyView';
 import { AdminLogView } from './components/AdminLogView';
 import { AuthGateModal } from './components/AuthGateModal';
-import { signInWithGoogle, signOutUser, subscribeToAuth } from './lib/firebase';
+import {
+  ensureUserApprovalRecord,
+  isUserAdmin,
+  signInWithGoogle,
+  signOutUser,
+  subscribeToAllApprovals,
+  subscribeToAuth,
+  subscribeToMyApproval,
+  type UserApprovalEntry,
+  type UserApprovalStatus,
+} from './lib/firebase';
 import { loadCustomStyleLocal, saveCustomStyleLocal } from './lib/customStyle';
 import type { CustomStyleProfile } from './types/document';
 
@@ -43,11 +53,14 @@ export default function App() {
   );
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [approvalStatus, setApprovalStatus] = useState<'loading' | UserApprovalStatus>('loading');
+  const [approvalEntry, setApprovalEntry] = useState<UserApprovalEntry | null>(null);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
+  const [checkingStatus, setCheckingStatus] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [gateActionLabel, setGateActionLabel] = useState<string | null>(null);
   const [customStyle, setCustomStyle] = useState<CustomStyleProfile>(() => loadCustomStyleLocal());
-  const pendingActionRef = useRef<(() => void | Promise<void>) | null>(null);
 
   const handleUpdateCustomStyle = useCallback((next: CustomStyleProfile) => {
     setCustomStyle(next);
@@ -79,16 +92,74 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Subscribe to the signed-in user's real-time approval status (fails closed to 'pending')
+  useEffect(() => {
+    if (!user) {
+      setApprovalStatus('pending');
+      setApprovalEntry(null);
+      setPendingApprovalsCount(0);
+      return;
+    }
+
+    if (isUserAdmin(user)) {
+      setApprovalStatus('approved');
+      setApprovalEntry(null);
+      const unsubAdmin = subscribeToAllApprovals(
+        (entries) => {
+          setPendingApprovalsCount(entries.filter((e) => e.status === 'pending').length);
+        },
+        () => {
+          setPendingApprovalsCount(0);
+        }
+      );
+      return unsubAdmin;
+    }
+
+    setPendingApprovalsCount(0);
+    setApprovalStatus('loading');
+    let active = true;
+
+    // Ensure the non-admin user has a 'pending' request record in Firestore
+    void ensureUserApprovalRecord(user).catch(() => {
+      // Listener still runs and fails closed to 'pending'
+    });
+
+    const unsub = subscribeToMyApproval(
+      user,
+      (status, entry) => {
+        if (!active) return;
+        setApprovalStatus(status);
+        setApprovalEntry(entry);
+      },
+      () => {
+        if (!active) return;
+        setApprovalStatus('pending');
+      }
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [user]);
+
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
     setSigningIn(true);
     try {
-      await signInWithGoogle();
-      const pending = pendingActionRef.current;
-      pendingActionRef.current = null;
-      setGateActionLabel(null);
-      if (pending) {
-        await pending();
+      const signedInUser = await signInWithGoogle();
+      if (isUserAdmin(signedInUser)) {
+        setApprovalStatus('approved');
+        setGateActionLabel(null);
+      } else {
+        const entry = await ensureUserApprovalRecord(signedInUser).catch(() => null);
+        const nextStatus: UserApprovalStatus = entry?.status ?? 'pending';
+        setApprovalStatus(nextStatus);
+        setApprovalEntry(entry);
+        // If approved, close the gate modal; otherwise keep it open showing Pending / Rejected status
+        if (nextStatus === 'approved') {
+          setGateActionLabel(null);
+        }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
@@ -100,8 +171,31 @@ export default function App() {
     }
   }, []);
 
+  const handleRefreshStatus = useCallback(async () => {
+    if (!user) return;
+    setAuthError(null);
+    setCheckingStatus(true);
+    try {
+      const entry = await ensureUserApprovalRecord(user);
+      const nextStatus: UserApprovalStatus = entry?.status ?? 'pending';
+      setApprovalStatus(nextStatus);
+      setApprovalEntry(entry);
+      if (nextStatus === 'approved') {
+        setGateActionLabel(null);
+      }
+    } catch {
+      setAuthError('Could not verify approval status right now. Please try again in a moment.');
+    } finally {
+      setCheckingStatus(false);
+    }
+  }, [user]);
+
   const handleSignOut = useCallback(async () => {
     await signOutUser();
+    setGateActionLabel(null);
+    setAuthError(null);
+    setApprovalStatus('pending');
+    setApprovalEntry(null);
     if (activeTab === 'admin') {
       navigate('home');
     }
@@ -109,15 +203,14 @@ export default function App() {
 
   const requireAuth = useCallback(
     (actionLabel: string, action: () => void | Promise<void>) => {
-      if (user) {
+      if (user && (isUserAdmin(user) || approvalStatus === 'approved')) {
         void action();
         return;
       }
-      pendingActionRef.current = action;
       setAuthError(null);
       setGateActionLabel(actionLabel);
     },
-    [user]
+    [user, approvalStatus]
   );
 
   return (
@@ -127,6 +220,8 @@ export default function App() {
         onSelectTab={navigate}
         user={user}
         authReady={authReady}
+        approvalStatus={approvalStatus}
+        pendingApprovalsCount={pendingApprovalsCount}
         onSignIn={() => void handleSignIn()}
         onSignOut={() => void handleSignOut()}
         signingIn={signingIn}
@@ -164,7 +259,9 @@ export default function App() {
           />
         )}
         {activeTab === 'guide' && <StyleGuideView />}
-        {activeTab === 'manual' && <UserManualView onNavigate={navigate} />}
+        {activeTab === 'manual' && (
+          <UserManualView onNavigate={navigate} requireAuth={requireAuth} />
+        )}
         {activeTab === 'privacy' && <PrivacyView />}
         {activeTab === 'admin' && <AdminLogView user={user} />}
       </main>
@@ -188,13 +285,18 @@ export default function App() {
       {gateActionLabel && (
         <AuthGateModal
           actionDescription={gateActionLabel}
+          user={user}
+          approvalStatus={approvalStatus}
+          approvalNote={approvalEntry?.note}
           onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onRefreshStatus={handleRefreshStatus}
           onClose={() => {
-            pendingActionRef.current = null;
             setGateActionLabel(null);
             setAuthError(null);
           }}
           signingIn={signingIn}
+          checkingStatus={checkingStatus}
           error={authError}
         />
       )}

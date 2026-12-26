@@ -12,12 +12,16 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   getFirestore,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
+  updateDoc,
   type Timestamp,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -83,6 +87,20 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export type UserApprovalStatus = 'pending' | 'approved' | 'rejected';
+
+export interface UserApprovalEntry {
+  uid: string;
+  userId: string;
+  userEmail: string;
+  userDisplayName?: string;
+  status: UserApprovalStatus;
+  requestedAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+  updatedBy?: string;
+  note?: string;
+}
+
 export type ActivityJobType =
   | 'user_sign_in'
   | 'upload_docx'
@@ -114,6 +132,12 @@ export function isUserAdmin(user: User | null | undefined): boolean {
 
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
+  // Ensure user has an approval request record (defaults to 'pending' for non-admins)
+  try {
+    await ensureUserApprovalRecord(result.user);
+  } catch {
+    // Non-blocking on sign-in; App approval listener will also retry/display status
+  }
   // Record sign-in event safely (best-effort)
   try {
     await logUserActivity({
@@ -126,6 +150,200 @@ export async function signInWithGoogle(): Promise<User> {
     // Non-blocking on sign-in
   }
   return result.user;
+}
+
+function mapApprovalDoc(id: string, data: Record<string, unknown>): UserApprovalEntry {
+  const rawStatus = data.status;
+  const status: UserApprovalStatus =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+  return {
+    uid: id,
+    userId: String(data.userId || id),
+    userEmail: String(data.userEmail || ''),
+    userDisplayName: data.userDisplayName ? String(data.userDisplayName) : undefined,
+    status,
+    requestedAt: (data.requestedAt as Timestamp) || null,
+    updatedAt: (data.updatedAt as Timestamp) || null,
+    updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+    note: data.note ? String(data.note) : undefined,
+  };
+}
+
+/**
+ * Creates a 'pending' approval record for a newly signed-in verified user if none exists yet.
+ * Admins are always implicitly approved and do not require a pending record.
+ */
+export async function ensureUserApprovalRecord(user: User): Promise<UserApprovalEntry | null> {
+  if (!user.email || !user.emailVerified) return null;
+  if (isUserAdmin(user)) {
+    return {
+      uid: user.uid,
+      userId: user.uid,
+      userEmail: user.email,
+      userDisplayName: user.displayName || undefined,
+      status: 'approved',
+      requestedAt: null,
+      updatedAt: null,
+      updatedBy: user.email,
+    };
+  }
+
+  const path = `user_approvals/${user.uid}`;
+  const ref = doc(db, 'user_approvals', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return mapApprovalDoc(snap.id, snap.data() as Record<string, unknown>);
+    }
+    await setDoc(ref, {
+      userId: user.uid,
+      userEmail: user.email,
+      userDisplayName: (user.displayName || '').slice(0, 120),
+      status: 'pending',
+      requestedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      uid: user.uid,
+      userId: user.uid,
+      userEmail: user.email,
+      userDisplayName: (user.displayName || '').slice(0, 120) || undefined,
+      status: 'pending',
+      requestedAt: null,
+      updatedAt: null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchMyApprovalStatus(user: User): Promise<UserApprovalStatus> {
+  if (!user.email || !user.emailVerified) return 'pending';
+  if (isUserAdmin(user)) return 'approved';
+  const snap = await getDoc(doc(db, 'user_approvals', user.uid));
+  if (!snap.exists()) return 'pending';
+  const entry = mapApprovalDoc(snap.id, snap.data() as Record<string, unknown>);
+  return entry.status;
+}
+
+export function subscribeToMyApproval(
+  user: User,
+  onStatus: (status: UserApprovalStatus, entry: UserApprovalEntry | null) => void,
+  onError?: (err: Error) => void
+): () => void {
+  if (isUserAdmin(user)) {
+    onStatus('approved', {
+      uid: user.uid,
+      userId: user.uid,
+      userEmail: user.email || ADMIN_EMAIL,
+      userDisplayName: user.displayName || undefined,
+      status: 'approved',
+      requestedAt: null,
+      updatedAt: null,
+    });
+    return () => {};
+  }
+  const ref = doc(db, 'user_approvals', user.uid);
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onStatus('pending', null);
+        return;
+      }
+      const entry = mapApprovalDoc(snap.id, snap.data() as Record<string, unknown>);
+      onStatus(entry.status, entry);
+    },
+    (error) => {
+      // Fail closed on read errors
+      onStatus('pending', null);
+      if (onError) onError(error);
+    }
+  );
+}
+
+export function subscribeToAllApprovals(
+  onList: (entries: UserApprovalEntry[]) => void,
+  onError?: (err: Error) => void
+): () => void {
+  const user = auth.currentUser;
+  if (!isUserAdmin(user)) {
+    if (onError) onError(new Error('Unauthorized: Admin access required.'));
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'user_approvals'),
+    orderBy('updatedAt', 'desc'),
+    limit(300)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onList(
+        snap.docs.map((d) => mapApprovalDoc(d.id, d.data() as Record<string, unknown>))
+      );
+    },
+    (error) => {
+      if (onError) onError(error);
+    }
+  );
+}
+
+export async function fetchAllUserApprovals(maxRows = 300): Promise<UserApprovalEntry[]> {
+  const user = auth.currentUser;
+  if (!isUserAdmin(user)) {
+    throw new Error('Unauthorized: Admin access required.');
+  }
+  const path = 'user_approvals';
+  try {
+    const q = query(
+      collection(db, path),
+      orderBy('updatedAt', 'desc'),
+      limit(Math.min(maxRows, 500))
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => mapApprovalDoc(d.id, d.data() as Record<string, unknown>));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateUserApprovalStatus(params: {
+  uid: string;
+  status: UserApprovalStatus;
+  note?: string;
+}): Promise<void> {
+  const admin = auth.currentUser;
+  if (!isUserAdmin(admin) || !admin?.email) {
+    throw new Error('Unauthorized: Admin access required.');
+  }
+  const path = `user_approvals/${params.uid}`;
+  try {
+    const payload: Record<string, unknown> = {
+      status: params.status,
+      updatedAt: serverTimestamp(),
+      updatedBy: admin.email,
+    };
+    if (params.note !== undefined) {
+      payload.note = params.note.trim().slice(0, 200);
+    }
+    await updateDoc(doc(db, 'user_approvals', params.uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserApproval(uid: string): Promise<void> {
+  const admin = auth.currentUser;
+  if (!isUserAdmin(admin)) {
+    throw new Error('Unauthorized: Admin access required.');
+  }
+  const path = `user_approvals/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'user_approvals', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function signOutUser(): Promise<void> {

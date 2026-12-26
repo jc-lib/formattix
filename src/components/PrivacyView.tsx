@@ -14,8 +14,8 @@ export function PrivacyView() {
     },
     {
       icon: Eye,
-      title: 'Free Browsing, Sign-In for Document Actions',
-      body: 'Anyone may freely explore the home page, browse template previews, inspect the APA 7 and MLA 9 Style Guides, download the User Manual PDF, and grab the blank CSV reference template without logging in. Google Sign-In is requested for .docx uploads/downloads, loading the Format sample draft, importing citations in Format, or exporting change reports.',
+      title: 'Free Browsing, Admin-Approved Uploads & Downloads',
+      body: 'Anyone may freely explore the home page, browse template previews, inspect the APA 7 and MLA 9 Style Guides, and read the User Manual without logging in. Uploading or downloading any file (.docx, .formattix.json, .style.json, .bib/.ris/.csv, images, PDF manual, CSV template, or change reports) requires Google Sign-In AND explicit administrator approval.',
     },
     {
       icon: ShieldCheck,
@@ -121,6 +121,11 @@ export function PrivacyView() {
             <div className="font-semibold text-[var(--color-brand-teal-dark)]">Recorded (Audit Log Only)</div>
             <ul className="mt-2 space-y-1.5 text-[var(--color-ink-muted)] list-disc pl-5">
               <li>Verified Google account email &amp; display name</li>
+              <li>
+                Approval status (<span className="font-mono text-xs">pending</span>,{' '}
+                <span className="font-mono text-xs">approved</span>, or{' '}
+                <span className="font-mono text-xs">rejected</span>) and optional short admin note
+              </li>
               <li>Server-generated timestamp of the operation</li>
               <li>Job type (e.g., upload, template download, formatted export)</li>
               <li>Selected base style profile (APA 7, MLA 9, or Custom Format base)</li>
