@@ -952,7 +952,15 @@ export function FormatterWorkspace({
                         <button
                           type="button"
                           onClick={() =>
-                            requireAuth('download the CSV references template', downloadReferenceCsvTemplate)
+                            requireAuth('download the CSV references template', () => {
+                              downloadReferenceCsvTemplate();
+                              void logUserActivity({
+                                jobType: 'download_csv_template',
+                                targetStyle,
+                                paperMode: 'none',
+                                detail: 'Downloaded CSV template (Format)',
+                              });
+                            })
                           }
                           className="text-xs font-medium text-[var(--color-brand-blue)] hover:underline cursor-pointer"
                         >

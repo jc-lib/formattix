@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import { isUserAdmin, type UserApprovalStatus } from '../lib/firebase';
+import type { UserApprovalStatus } from '../lib/firebase';
 import { GoogleLogo } from './GoogleLogo';
 
 export type ActiveTab =
@@ -34,6 +34,7 @@ interface TopBarProps {
   onSelectTab: (tab: ActiveTab) => void;
   user: User | null;
   authReady: boolean;
+  isAdmin: boolean;
   approvalStatus: 'loading' | UserApprovalStatus;
   pendingApprovalsCount?: number;
   onSignIn: () => void;
@@ -46,6 +47,7 @@ export function TopBar({
   onSelectTab,
   user,
   authReady,
+  isAdmin,
   approvalStatus,
   pendingApprovalsCount = 0,
   onSignIn,
@@ -53,7 +55,6 @@ export function TopBar({
   signingIn,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const isAdmin = isUserAdmin(user);
 
   const navItems: { id: ActiveTab; label: string; icon: LucideIcon; badge?: number }[] = [
     { id: 'home', label: 'Home', icon: Home },

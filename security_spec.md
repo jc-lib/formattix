@@ -5,12 +5,12 @@
 - Every record in `/activity_logs/{logId}` must belong to the authenticated, email-verified user (`userId == request.auth.uid`, `userEmail == request.auth.token.email`).
 - `createdAt` must equal Firestore `request.time` (no client-spoofed timestamps).
 - `jobType`, `targetStyle`, and `paperMode` must belong to strict enums.
-- Only verified admin `cjoy.socialm@gmail.com` (`request.auth.token.email_verified == true`) can `get`, `list`, or `delete` activity logs.
+- Only verified admins (bootstrap owner in `firestore.rules` or listed in `/admins/{email}`) can `get`, `list`, or `delete` activity logs.
 - All logs are immutable (`allow update: if false;`).
-- Every non-admin upload/download operation requires `/user_approvals/{uid}.status == 'approved'`.
-- Users may only create their own initial `pending` record in `/user_approvals/{uid}` (with `requestedAt == updatedAt == request.time`, no `updatedBy` or `note` fields) and read only their own document.
-- Only verified admin `cjoy.socialm@gmail.com` can `list`, `update` (approve/reject/revoke/note), or `delete` records in `/user_approvals/{uid}`.
-- Activity log entries other than `user_sign_in` require `isApprovedUser()`.
+- Every non-admin upload/download operation requires either `/user_approvals/{uid}.status == 'approved'` or an `/allowed_emails/{email}.status == 'approved'` entry (unless explicitly `rejected` in `/user_approvals/{uid}`).
+- Users may only create their own initial `pending` record (or `approved` if their email is in `/allowed_emails/{email}`) in `/user_approvals/{uid}` with `requestedAt == updatedAt == request.time`, no `updatedBy` or `note` fields, and read only their own document.
+- Only verified admins can `list`, `update` (approve/reject/revoke/note), or `delete` records in `/user_approvals/{uid}`, or manage `/allowed_emails/{email}` and co-admins in `/admins/{email}`.
+- Activity log entries other than `user_sign_in` require `isApprovedUser()` (and `admin_approval_change` requires `isAdmin()`).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. Unauthenticated write to `/activity_logs/log1` → `PERMISSION_DENIED`.
@@ -28,3 +28,5 @@
 13. Unapproved user creating `/user_approvals/{uid}` with `status: "approved"` → `PERMISSION_DENIED`.
 14. Non-admin updating `/user_approvals/{uid}` to approve themselves → `PERMISSION_DENIED`.
 15. Unapproved user creating `/activity_logs/{logId}` with `jobType: "download_template_docx"` → `PERMISSION_DENIED`.
+16. Non-admin creating `/allowed_emails/{email}` or `/admins/{email}` → `PERMISSION_DENIED`.
+17. Non-admin logging `jobType: "admin_approval_change"` → `PERMISSION_DENIED`.

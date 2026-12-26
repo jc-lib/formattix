@@ -1,28 +1,56 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { HeroSection } from './components/HeroSection';
-import { TemplatesWorkspace } from './components/TemplatesWorkspace';
-import { ComposeWorkspace } from './components/ComposeWorkspace';
-import { FormatterWorkspace } from './components/FormatterWorkspace';
-import { StyleGuideView } from './components/StyleGuideView';
-import { UserManualView } from './components/UserManualView';
-import { PrivacyView } from './components/PrivacyView';
-import { AdminLogView } from './components/AdminLogView';
 import { AuthGateModal } from './components/AuthGateModal';
 import {
+  checkMyAdminStatus,
   ensureUserApprovalRecord,
-  isUserAdmin,
   signInWithGoogle,
   signOutUser,
   subscribeToAllApprovals,
   subscribeToAuth,
+  subscribeToMyAdminStatus,
   subscribeToMyApproval,
   type UserApprovalEntry,
   type UserApprovalStatus,
 } from './lib/firebase';
 import { loadCustomStyleLocal, saveCustomStyleLocal } from './lib/customStyle';
 import type { CustomStyleProfile } from './types/document';
+
+// Code-split every secondary workspace/page so the landing page loads fast
+const TemplatesWorkspace = lazy(() =>
+  import('./components/TemplatesWorkspace').then((m) => ({ default: m.TemplatesWorkspace }))
+);
+const ComposeWorkspace = lazy(() =>
+  import('./components/ComposeWorkspace').then((m) => ({ default: m.ComposeWorkspace }))
+);
+const FormatterWorkspace = lazy(() =>
+  import('./components/FormatterWorkspace').then((m) => ({ default: m.FormatterWorkspace }))
+);
+const StyleGuideView = lazy(() =>
+  import('./components/StyleGuideView').then((m) => ({ default: m.StyleGuideView }))
+);
+const UserManualView = lazy(() =>
+  import('./components/UserManualView').then((m) => ({ default: m.UserManualView }))
+);
+const PrivacyView = lazy(() =>
+  import('./components/PrivacyView').then((m) => ({ default: m.PrivacyView }))
+);
+const AdminLogView = lazy(() =>
+  import('./components/AdminLogView').then((m) => ({ default: m.AdminLogView }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="mx-auto flex max-w-[1440px] items-center justify-center px-6 py-24">
+      <div className="flex items-center gap-3 rounded-xl border border-[var(--color-line)] bg-white px-5 py-3 text-sm font-medium text-[var(--color-ink-muted)] shadow-sm">
+        <span className="h-4 w-4 animate-spin rounded-full border-2 border-[#00A6A6] border-t-transparent" aria-hidden="true" />
+        <span>Loading workspace…</span>
+      </div>
+    </div>
+  );
+}
 
 const TAB_TO_HASH: Record<ActiveTab, string> = {
   home: '#/',
@@ -53,6 +81,7 @@ export default function App() {
   );
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [approvalStatus, setApprovalStatus] = useState<'loading' | UserApprovalStatus>('loading');
   const [approvalEntry, setApprovalEntry] = useState<UserApprovalEntry | null>(null);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
@@ -92,6 +121,18 @@ export default function App() {
     return unsub;
   }, []);
 
+  // Subscribe to dynamic /admins/{email} status (no hardcoded admin email in src/)
+  useEffect(() => {
+    if (!user) {
+      setIsAdmin(false);
+      return;
+    }
+    const unsub = subscribeToMyAdminStatus(user, (adminFlag) => {
+      setIsAdmin(adminFlag);
+    });
+    return unsub;
+  }, [user]);
+
   // Subscribe to the signed-in user's real-time approval status (fails closed to 'pending')
   useEffect(() => {
     if (!user) {
@@ -101,7 +142,7 @@ export default function App() {
       return;
     }
 
-    if (isUserAdmin(user)) {
+    if (isAdmin) {
       setApprovalStatus('approved');
       setApprovalEntry(null);
       const unsubAdmin = subscribeToAllApprovals(
@@ -119,13 +160,13 @@ export default function App() {
     setApprovalStatus('loading');
     let active = true;
 
-    // Ensure the non-admin user has a 'pending' request record in Firestore
-    void ensureUserApprovalRecord(user).catch(() => {
+    void ensureUserApprovalRecord(user, false).catch(() => {
       // Listener still runs and fails closed to 'pending'
     });
 
     const unsub = subscribeToMyApproval(
       user,
+      false,
       (status, entry) => {
         if (!active) return;
         setApprovalStatus(status);
@@ -141,22 +182,23 @@ export default function App() {
       active = false;
       unsub();
     };
-  }, [user]);
+  }, [user, isAdmin]);
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
     setSigningIn(true);
     try {
       const signedInUser = await signInWithGoogle();
-      if (isUserAdmin(signedInUser)) {
+      const adminFlag = await checkMyAdminStatus(signedInUser);
+      setIsAdmin(adminFlag);
+      if (adminFlag) {
         setApprovalStatus('approved');
         setGateActionLabel(null);
       } else {
-        const entry = await ensureUserApprovalRecord(signedInUser).catch(() => null);
+        const entry = await ensureUserApprovalRecord(signedInUser, false).catch(() => null);
         const nextStatus: UserApprovalStatus = entry?.status ?? 'pending';
         setApprovalStatus(nextStatus);
         setApprovalEntry(entry);
-        // If approved, close the gate modal; otherwise keep it open showing Pending / Rejected status
         if (nextStatus === 'approved') {
           setGateActionLabel(null);
         }
@@ -176,15 +218,26 @@ export default function App() {
     setAuthError(null);
     setCheckingStatus(true);
     try {
-      const entry = await ensureUserApprovalRecord(user);
+      const adminFlag = await checkMyAdminStatus(user);
+      setIsAdmin(adminFlag);
+      if (adminFlag) {
+        setApprovalStatus('approved');
+        setGateActionLabel(null);
+        return;
+      }
+      const entry = await ensureUserApprovalRecord(user, false);
       const nextStatus: UserApprovalStatus = entry?.status ?? 'pending';
       setApprovalStatus(nextStatus);
       setApprovalEntry(entry);
       if (nextStatus === 'approved') {
         setGateActionLabel(null);
       }
-    } catch {
-      setAuthError('Could not verify approval status right now. Please try again in a moment.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error
+          ? err.message
+          : 'Could not verify approval status right now. Please try again in a moment.'
+      );
     } finally {
       setCheckingStatus(false);
     }
@@ -192,6 +245,7 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     await signOutUser();
+    setIsAdmin(false);
     setGateActionLabel(null);
     setAuthError(null);
     setApprovalStatus('pending');
@@ -203,14 +257,14 @@ export default function App() {
 
   const requireAuth = useCallback(
     (actionLabel: string, action: () => void | Promise<void>) => {
-      if (user && (isUserAdmin(user) || approvalStatus === 'approved')) {
+      if (user && (isAdmin || approvalStatus === 'approved')) {
         void action();
         return;
       }
       setAuthError(null);
       setGateActionLabel(actionLabel);
     },
-    [user, approvalStatus]
+    [user, isAdmin, approvalStatus]
   );
 
   return (
@@ -220,6 +274,7 @@ export default function App() {
         onSelectTab={navigate}
         user={user}
         authReady={authReady}
+        isAdmin={isAdmin}
         approvalStatus={approvalStatus}
         pendingApprovalsCount={pendingApprovalsCount}
         onSignIn={() => void handleSignIn()}
@@ -228,42 +283,53 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {activeTab === 'home' && (
-          <HeroSection
-            onOpenTemplates={() => navigate('templates')}
-            onOpenCompose={() => navigate('compose')}
-            onOpenFormatter={() => navigate('formatter')}
-            onOpenGuide={() => navigate('guide')}
-          />
-        )}
-        {activeTab === 'templates' && (
-          <TemplatesWorkspace
-            requireAuth={requireAuth}
-            onOpenCompose={() => navigate('compose')}
-            customStyle={customStyle}
-            onUpdateCustomStyle={handleUpdateCustomStyle}
-          />
-        )}
-        {activeTab === 'compose' && (
-          <ComposeWorkspace
-            requireAuth={requireAuth}
-            customStyle={customStyle}
-            onUpdateCustomStyle={handleUpdateCustomStyle}
-          />
-        )}
-        {activeTab === 'formatter' && (
-          <FormatterWorkspace
-            requireAuth={requireAuth}
-            customStyle={customStyle}
-            onUpdateCustomStyle={handleUpdateCustomStyle}
-          />
-        )}
-        {activeTab === 'guide' && <StyleGuideView />}
-        {activeTab === 'manual' && (
-          <UserManualView onNavigate={navigate} requireAuth={requireAuth} />
-        )}
-        {activeTab === 'privacy' && <PrivacyView />}
-        {activeTab === 'admin' && <AdminLogView user={user} />}
+        <Suspense fallback={<RouteLoadingFallback />}>
+          {activeTab === 'home' && (
+            <HeroSection
+              onOpenTemplates={() => navigate('templates')}
+              onOpenCompose={() => navigate('compose')}
+              onOpenFormatter={() => navigate('formatter')}
+              onOpenGuide={() => navigate('guide')}
+            />
+          )}
+          {activeTab === 'templates' && (
+            <TemplatesWorkspace
+              requireAuth={requireAuth}
+              onOpenCompose={() => navigate('compose')}
+              customStyle={customStyle}
+              onUpdateCustomStyle={handleUpdateCustomStyle}
+            />
+          )}
+          {activeTab === 'compose' && (
+            <ComposeWorkspace
+              requireAuth={requireAuth}
+              customStyle={customStyle}
+              onUpdateCustomStyle={handleUpdateCustomStyle}
+            />
+          )}
+          {activeTab === 'formatter' && (
+            <FormatterWorkspace
+              requireAuth={requireAuth}
+              customStyle={customStyle}
+              onUpdateCustomStyle={handleUpdateCustomStyle}
+            />
+          )}
+          {activeTab === 'guide' && <StyleGuideView />}
+          {activeTab === 'manual' && (
+            <UserManualView onNavigate={navigate} requireAuth={requireAuth} />
+          )}
+          {activeTab === 'privacy' && <PrivacyView />}
+          {activeTab === 'admin' && (
+            <AdminLogView
+              user={user}
+              isAdmin={isAdmin}
+              onAdminClaimed={() => {
+                setIsAdmin(true);
+                setApprovalStatus('approved');
+              }}
+            />
+          )}
+        </Suspense>
       </main>
 
       <footer className="no-print border-t border-[#0E346C] bg-[#041633]">

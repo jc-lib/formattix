@@ -24,6 +24,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import type { ActiveTab } from './TopBar';
 import { OFFICIAL_STYLE_LINKS } from '../lib/styleProfiles';
+import { logUserActivity } from '../lib/firebase';
 import {
   generateUserManualPdf,
   triggerPdfDownload,
@@ -762,6 +763,12 @@ export function UserManualView({ onNavigate, requireAuth }: UserManualViewProps)
         });
 
         triggerPdfDownload(blob, 'Formattix_User_Manual.pdf');
+        void logUserActivity({
+          jobType: 'download_manual_pdf',
+          targetStyle: 'none',
+          paperMode: 'none',
+          detail: 'Downloaded User Manual PDF',
+        });
         setPdfNotice('Downloaded Formattix_User_Manual.pdf');
         window.setTimeout(() => setPdfNotice(null), 4000);
       } catch (err) {

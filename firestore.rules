@@ -14,6 +14,14 @@ service cloud.firestore {
         && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailKey(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 200
+        && email == email.lower()
+        && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -30,16 +38,43 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
-    function isAdmin() {
+    // Single source of truth for the bootstrap owner email (NOT duplicated in client src/).
+    // Co-admins are stored in /admins/{email} and managed dynamically from the Admin Panel.
+    function isOwner() {
       return isVerifiedUser()
-        && request.auth.token.email == 'cjoy.socialm@gmail.com';
+        && request.auth.token.email.lower() == 'cjoy.socialm@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwner() || (
+        isVerifiedUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.token.email.lower()))
+      );
+    }
+
+    function isEmailPreApproved() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/allowed_emails/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/allowed_emails/$(request.auth.token.email.lower())).data.status == 'approved';
+    }
+
+    function isExplicitlyRejected() {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/user_approvals/$(request.auth.uid))
+        && get(/databases/$(database)/documents/user_approvals/$(request.auth.uid)).data.status == 'rejected';
     }
 
     function isApprovedUser() {
       return isAdmin() || (
         isVerifiedUser()
-        && exists(/databases/$(database)/documents/user_approvals/$(request.auth.uid))
-        && get(/databases/$(database)/documents/user_approvals/$(request.auth.uid)).data.status == 'approved'
+        && !isExplicitlyRejected()
+        && (
+          isEmailPreApproved()
+          || (
+            exists(/databases/$(database)/documents/user_approvals/$(request.auth.uid))
+            && get(/databases/$(database)/documents/user_approvals/$(request.auth.uid)).data.status == 'approved'
+          )
+        )
       );
     }
 
@@ -71,6 +106,52 @@ service cloud.firestore {
         && data.status in ['pending', 'approved', 'rejected']
         && (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200))
         && (!('note' in data) || (data.note is string && data.note.size() <= 200));
+    }
+
+    function isValidAllowedEmail(data, emailKey) {
+      return data.keys().hasAll([
+          'email',
+          'status',
+          'addedAt',
+          'addedBy'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'status',
+          'addedAt',
+          'addedBy',
+          'note'
+        ])
+        && data.email is string
+        && data.email == emailKey
+        && data.status is string
+        && data.status in ['approved']
+        && data.addedBy is string
+        && data.addedBy.size() >= 3
+        && data.addedBy.size() <= 200
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200));
+    }
+
+    function isValidAdminRecord(data, emailKey) {
+      return data.keys().hasAll([
+          'email',
+          'role',
+          'addedAt',
+          'addedBy'
+        ])
+        && data.keys().hasOnly([
+          'email',
+          'role',
+          'addedAt',
+          'addedBy'
+        ])
+        && data.email is string
+        && data.email == emailKey
+        && data.role is string
+        && data.role in ['owner', 'admin']
+        && data.addedBy is string
+        && data.addedBy.size() >= 3
+        && data.addedBy.size() <= 200;
     }
 
     function isValidActivityLog(data) {
@@ -108,9 +189,18 @@ service cloud.firestore {
           'upload_docx',
           'load_sample_draft',
           'download_template_docx',
+          'export_composed_docx',
           'download_formatted_docx',
           'download_change_report',
-          'import_citations'
+          'import_citations',
+          'save_draft_json',
+          'resume_draft_json',
+          'upload_image',
+          'download_csv_template',
+          'download_manual_pdf',
+          'save_style_json',
+          'load_style_json',
+          'admin_approval_change'
         ]
         && data.targetStyle is string
         && data.targetStyle in ['apa7', 'mla9', 'none']
@@ -120,13 +210,54 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    // Dynamic Admins Registry: owner email is bootstrapped ONLY here; co-admins managed in Admin Panel
+    match /admins/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) && (
+        isAdmin() || (isVerifiedUser() && emailKey == request.auth.token.email.lower())
+      );
+      allow list: if isAdmin();
+
+      // Owner can bootstrap their own doc once; admins can add co-admins
+      allow create: if isValidEmailKey(emailKey)
+        && isValidAdminRecord(incoming(), emailKey)
+        && incoming().addedAt == request.time
+        && incoming().addedBy == request.auth.token.email.lower()
+        && (
+          (isOwner() && emailKey == request.auth.token.email.lower() && incoming().role == 'owner')
+          || (isAdmin() && incoming().role == 'admin')
+        );
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidEmailKey(emailKey) && resource.data.role != 'owner';
+    }
+
+    // Pre-approved emails allowlist: admin adds single or bulk emails before first sign-in
+    match /allowed_emails/{emailKey} {
+      allow get: if isValidEmailKey(emailKey) && (
+        isAdmin() || (isVerifiedUser() && emailKey == request.auth.token.email.lower())
+      );
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmailKey(emailKey)
+        && isValidAllowedEmail(incoming(), emailKey)
+        && incoming().addedAt == request.time
+        && incoming().addedBy == request.auth.token.email.lower();
+
+      allow update: if isAdmin()
+        && isValidEmailKey(emailKey)
+        && isValidAllowedEmail(incoming(), emailKey)
+        && incoming().addedAt == resource.data.addedAt
+        && incoming().addedBy == resource.data.addedBy;
+
+      allow delete: if isAdmin() && isValidEmailKey(emailKey);
+    }
+
     // User Approvals: admin manages allow/reject/revoke; unapproved users can only request 'pending' access
     match /user_approvals/{uid} {
-      // Users can read their own approval status; admin can read and list all users
       allow get: if isValidId(uid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == uid));
       allow list: if isAdmin();
 
-      // Users can only create their own initial 'pending' request; admin can create any valid status
       allow create: if isValidId(uid)
         && isValidApprovalRecord(incoming(), uid)
         && incoming().requestedAt == request.time
@@ -134,16 +265,18 @@ service cloud.firestore {
         && (
           (isVerifiedUser()
             && uid == request.auth.uid
-            && incoming().userEmail == request.auth.token.email
-            && incoming().status == 'pending'
+            && incoming().userEmail.lower() == request.auth.token.email.lower()
             && !('updatedBy' in incoming())
-            && !('note' in incoming()))
+            && !('note' in incoming())
+            && (
+              incoming().status == 'pending'
+              || (incoming().status == 'approved' && isEmailPreApproved())
+            ))
           ||
           (isAdmin()
-            && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.token.email))
+            && (!('updatedBy' in incoming()) || incoming().updatedBy.lower() == request.auth.token.email.lower()))
         );
 
-      // Only verified admin can approve, reject, revoke, or edit notes
       allow update: if isAdmin()
         && isValidId(uid)
         && isValidApprovalRecord(incoming(), uid)
@@ -151,28 +284,27 @@ service cloud.firestore {
         && incoming().userEmail == resource.data.userEmail
         && incoming().requestedAt == resource.data.requestedAt
         && incoming().updatedAt == request.time
-        && (!('updatedBy' in incoming()) || incoming().updatedBy == request.auth.token.email);
+        && (!('updatedBy' in incoming()) || incoming().updatedBy.lower() == request.auth.token.email.lower());
 
-      // Only verified admin can remove an approval record
       allow delete: if isAdmin() && isValidId(uid);
     }
 
     // Activity Log: append-only lightweight metadata (NO documents stored)
     match /activity_logs/{logId} {
-      // Only verified admin can read individual logs or query the list
       allow get: if isAdmin() && isValidId(logId);
       allow list: if isAdmin();
 
-      // Any verified user can record sign-in; only admin-approved users can log upload/download operations
+      // Any verified user can log sign-in; only admin-approved users can log file/admin actions
       allow create: if isVerifiedUser()
         && isValidId(logId)
         && isValidActivityLog(incoming())
-        && (incoming().jobType == 'user_sign_in' || isApprovedUser());
+        && (
+          incoming().jobType == 'user_sign_in'
+          || (incoming().jobType == 'admin_approval_change' && isAdmin())
+          || isApprovedUser()
+        );
 
-      // Logs are strictly immutable
       allow update: if false;
-
-      // Only verified admin can prune old logs
       allow delete: if isAdmin() && isValidId(logId);
     }
   }

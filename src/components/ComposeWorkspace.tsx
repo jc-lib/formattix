@@ -420,6 +420,7 @@ export function ComposeWorkspace({
   const [draftStatus, setDraftStatus] = useState<string | null>(null);
 
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [encryptOnSave, setEncryptOnSave] = useState(true);
   const [savePassphrase, setSavePassphrase] = useState('');
   const [savePassphraseConfirm, setSavePassphraseConfirm] = useState('');
@@ -843,6 +844,12 @@ export function ComposeWorkspace({
       const imgData = await readImageFile(file);
       updateItem(id, { image: imgData });
       setDraftStatus(`Image "${file.name}" added locally in memory.`);
+      void logUserActivity({
+        jobType: 'upload_image',
+        targetStyle,
+        paperMode: targetStyle === 'apa7' ? paperMode : 'none',
+        detail: `Added figure (${imgData.extension.toUpperCase()})`,
+      });
     } catch (err) {
       setDraftStatus(err instanceof Error ? err.message : 'Unable to load image.');
     }
@@ -941,6 +948,12 @@ export function ComposeWorkspace({
           ? 'Encrypted draft saved locally (.formattix.json, AES-256-GCM).'
           : 'Plain JSON draft saved locally (.formattix.json, unencrypted).'
       );
+      void logUserActivity({
+        jobType: 'save_draft_json',
+        targetStyle,
+        paperMode: targetStyle === 'apa7' ? paperMode : 'none',
+        detail: encryptOnSave ? 'Saved encrypted .formattix.json' : 'Saved plain .formattix.json',
+      });
     } catch (err) {
       setSaveModalError(err instanceof Error ? err.message : 'Unable to save draft file.');
     } finally {
@@ -959,7 +972,14 @@ export function ComposeWorkspace({
         setPendingEncrypted({ fileName: file.name, envelope: parsed });
         return;
       }
-      applyLoadedDraft(parsed as Partial<SerializedDraft>, file.name);
+      if (applyLoadedDraft(parsed as Partial<SerializedDraft>, file.name)) {
+        void logUserActivity({
+          jobType: 'resume_draft_json',
+          targetStyle,
+          paperMode: targetStyle === 'apa7' ? paperMode : 'none',
+          detail: 'Resumed plain .formattix.json',
+        });
+      }
     } catch {
       setDraftStatus('Could not read draft file. Choose a valid .formattix.json file.');
     }
@@ -982,6 +1002,12 @@ export function ComposeWorkspace({
       if (applyLoadedDraft(decrypted, pendingEncrypted.fileName)) {
         setPendingEncrypted(null);
         setUnlockPassphrase('');
+        void logUserActivity({
+          jobType: 'resume_draft_json',
+          targetStyle,
+          paperMode: targetStyle === 'apa7' ? paperMode : 'none',
+          detail: 'Resumed encrypted .formattix.json',
+        });
       } else {
         setUnlockError('Decrypted file does not contain a valid Formattix draft.');
       }
@@ -992,7 +1018,7 @@ export function ComposeWorkspace({
     }
   };
 
-  const handleClearDraft = () => {
+  const handleConfirmClearDraft = () => {
     const freshMeta = createInitialMetadata(targetStyle, 'student');
     setPublicationType('student');
     setMetadata(freshMeta);
@@ -1005,8 +1031,18 @@ export function ComposeWorkspace({
     } catch {
       // Ignore storage errors
     }
+    setClearConfirmOpen(false);
     setDraftStatus('Draft cleared and reset locally.');
   };
+
+  useEffect(() => {
+    if (!clearConfirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setClearConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [clearConfirmOpen]);
 
   const handleExportDocx = () => {
     requireAuth(`export your formatted document (.docx)`, async () => {
@@ -1030,7 +1066,7 @@ export function ComposeWorkspace({
           fileName: `${base}_${suffix}.docx`,
         });
         void logUserActivity({
-          jobType: 'download_template_docx',
+          jobType: 'export_composed_docx',
           targetStyle,
           paperMode: targetStyle === 'apa7' ? paperMode : 'none',
           detail: isCustom
@@ -1071,6 +1107,12 @@ export function ComposeWorkspace({
       setRefImportStatus(
         `Imported ${imported.length} reference${imported.length === 1 ? '' : 's'} from "${file.name}".`
       );
+      void logUserActivity({
+        jobType: 'import_citations',
+        targetStyle,
+        paperMode: targetStyle === 'apa7' ? paperMode : 'none',
+        detail: `Compose import: ${imported.length} reference(s)`,
+      });
     } catch {
       setRefImportStatus(`Could not read "${file.name}". Check that it is a valid .bib, .ris, or .csv file.`);
     }
@@ -1143,7 +1185,7 @@ export function ComposeWorkspace({
 
           <button
             type="button"
-            onClick={handleClearDraft}
+            onClick={() => setClearConfirmOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line)] bg-white px-2.5 py-2 text-xs font-medium text-[var(--color-ink-muted)] transition-colors hover:border-[var(--color-err)] hover:text-[var(--color-err)] whitespace-nowrap shrink-0 cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1967,7 +2009,15 @@ export function ComposeWorkspace({
               <button
                 type="button"
                 onClick={() =>
-                  requireAuth('download the CSV references template', downloadReferenceCsvTemplate)
+                  requireAuth('download the CSV references template', () => {
+                    downloadReferenceCsvTemplate();
+                    void logUserActivity({
+                      jobType: 'download_csv_template',
+                      targetStyle,
+                      paperMode: 'none',
+                      detail: 'Downloaded CSV template (Compose)',
+                    });
+                  })
                 }
                 className="font-medium text-[var(--color-brand-blue)] hover:underline cursor-pointer"
               >
@@ -2233,6 +2283,51 @@ export function ComposeWorkspace({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {clearConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#041633]/50 px-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-draft-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setClearConfirmOpen(false);
+          }}
+        >
+          <div className="w-full max-w-md rounded-xl border border-[var(--color-line)] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--color-err-soft)] text-[var(--color-err)]">
+                <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              </span>
+              <div>
+                <h2 id="clear-draft-title" className="text-base font-semibold text-[var(--color-brand-navy)]">
+                  Clear current draft?
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--color-ink-muted)]">
+                  This will erase your current manuscript text, tables, embedded images, citations, and local browser auto-save copy. Consider saving a portable <span className="font-mono">.formattix.json</span> backup first.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                autoFocus
+                onClick={() => setClearConfirmOpen(false)}
+                className="rounded-lg border border-[var(--color-line-strong)] bg-white px-4 py-2 text-xs font-semibold text-[var(--color-ink)] hover:bg-[var(--color-surface-subtle)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmClearDraft}
+                className="rounded-lg bg-[var(--color-err)] px-4 py-2 text-xs font-semibold text-white hover:bg-red-800 cursor-pointer"
+              >
+                Yes, Clear Draft
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

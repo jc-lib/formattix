@@ -27,6 +27,7 @@ import {
   type ParsedRuleMatch,
 } from '../lib/customStyle';
 import { FONT_OPTIONS, PAGE_SIZES } from '../lib/styleProfiles';
+import { logUserActivity } from '../lib/firebase';
 
 interface CustomStyleQuestionnaireProps {
   profile: CustomStyleProfile;
@@ -101,6 +102,12 @@ export function CustomStyleQuestionnaire({
       setMatches([]);
       setWarnings([]);
       setNotice(`Loaded "${loaded.name}" from ${file.name}.`);
+      void logUserActivity({
+        jobType: 'load_style_json',
+        targetStyle: loaded.citationSystem === 'mla9' ? 'mla9' : 'apa7',
+        paperMode: 'none',
+        detail: `Loaded style: ${loaded.name.slice(0, 60)}`,
+      });
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not read .style.json file.');
     }
@@ -138,12 +145,19 @@ export function CustomStyleQuestionnaire({
           <button
             type="button"
             onClick={() => {
-              if (requireAuth) {
-                requireAuth('download the custom style profile (.style.json)', () =>
-                  downloadCustomStyleJson(profile)
-                );
-              } else {
+              const run = () => {
                 downloadCustomStyleJson(profile);
+                void logUserActivity({
+                  jobType: 'save_style_json',
+                  targetStyle: profile.citationSystem === 'mla9' ? 'mla9' : 'apa7',
+                  paperMode: 'none',
+                  detail: `Saved style: ${profile.name.slice(0, 60)}`,
+                });
+              };
+              if (requireAuth) {
+                requireAuth('download the custom style profile (.style.json)', run);
+              } else {
+                run();
               }
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--color-brand-navy)] hover:border-[var(--color-brand-blue)] cursor-pointer"
